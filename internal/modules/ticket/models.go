@@ -62,7 +62,7 @@ func ParseTicketCategory(v string) (TicketCategory, error) {
 	switch NormalizeAliasKey(v) {
 	case "bug", "bug_report":
 		return CategoryBug, nil
-	case "player", "player_report", "report":
+	case "player", "player_report", "report", "game", "game_report":
 		return CategoryPlayer, nil
 	case "chat", "chat_report":
 		return CategoryChat, nil
@@ -325,13 +325,19 @@ type SuggestedAction struct {
 }
 
 type AIAnalysisResult struct {
-	Analysis                string           `json:"analysis,omitempty"`
-	Confidence              *float64         `json:"confidence,omitempty"`
-	AnalyzedAtMs            int64            `json:"analyzedAt,omitempty"`
-	RawResponse             string           `json:"rawResponse,omitempty"`
-	SuggestedAction         *SuggestedAction `json:"suggestedAction,omitempty"`
-	WasAppliedAutomatically bool             `json:"wasAppliedAutomatically"`
-	Dismissed               bool             `json:"dismissed"`
+	Analysis                  string           `json:"analysis,omitempty"`
+	Confidence                *float64         `json:"confidence,omitempty"`
+	AnalyzedAtMs              int64            `json:"analyzedAt,omitempty"`
+	RawResponse               string           `json:"rawResponse,omitempty"`
+	SuggestedAction           *SuggestedAction `json:"suggestedAction,omitempty"`
+	Severity                  string           `json:"severity,omitempty"`
+	FlaggedMessageIndices     []int            `json:"flaggedMessageIndices,omitempty"`
+	RecommendedPunishmentName string           `json:"recommendedPunishmentName,omitempty"`
+	RecommendedCategory       string           `json:"recommendedCategory,omitempty"`
+	RecommendedReason         string           `json:"recommendedReason,omitempty"`
+	Mode                      string           `json:"mode,omitempty"`
+	WasAppliedAutomatically   bool             `json:"wasAppliedAutomatically"`
+	Dismissed                 bool             `json:"dismissed"`
 }
 
 type Ticket struct {

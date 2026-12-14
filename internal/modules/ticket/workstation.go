@@ -1,0 +1,704 @@
+package ticket
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+
+	modlv1 "modl-go/gen/modl/v1"
+	"modl-go/internal/httpx"
+
+	"github.com/go-chi/chi/v5"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+func (h *Handler) getPanelTicketsTriage(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	q := r.URL.Query()
+	bucket := strings.ToLower(strings.TrimSpace(q.Get("bucket")))     // "", "all", "chat", "player", "reports", "appeal", "support", "bug", "application"
+	statusFilter := strings.ToLower(strings.TrimSpace(q.Get("status"))) // "open", "claimed", "unclaimed", "closed", "all"
+	priorityFilter := strings.ToLower(strings.TrimSpace(q.Get("priority")))
+	aiFilter := strings.ToLower(strings.TrimSpace(q.Get("aiFlagged"))) // "true", "high"
+	assigneeFilter := strings.ToLower(strings.TrimSpace(q.Get("assignee")))
+	labelFilter := strings.ToLower(strings.TrimSpace(q.Get("label")))
+	search := strings.ToLower(strings.TrimSpace(q.Get("search")))
+	sortOpt := strings.ToLower(strings.TrimSpace(q.Get("sort"))) // "newest", "oldest", "priority", "ai_confidence"
+	page := httpx.QueryInt(r, "page", 1, 1, 100000)
+	limit := httpx.QueryInt(r, "limit", 50, 1, 200)
+
+	if statusFilter == "" {
+		statusFilter = "open"
+	}
+
+	rows, err := h.store.DB().QueryContext(r.Context(), `
+		SELECT `+ticketColumns+`
+		FROM tickets
+		WHERE server_id = ? AND hidden = 0 AND LOWER(status) != 'unfinished'
+		ORDER BY created_at DESC
+		LIMIT 2000`, srv.ID)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load triage tickets")
+		return
+	}
+	var all []*Ticket
+	for rows.Next() {
+		t, err := scanTicket(rows)
+		if err != nil {
+			_ = rows.Close()
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to scan ticket")
+			return
+		}
+		all = append(all, t)
+	}
+	_ = rows.Close()
+
+	counts := map[string]int{
+		"openAll":      0,
+		"chatReports":  0,
+		"gameReports":  0,
+		"allReports":   0,
+		"appeals":      0,
+		"support":      0,
+		"bugs":         0,
+		"applications": 0,
+		"claimed":      0,
+		"unclaimed":    0,
+		"aiFlagged":    0,
+		"closed":       0,
+	}
+
+	filtered := make([]*Ticket, 0, len(all))
+	for _, t := range all {
+		isClosed := t.Status == StatusClosed
+		isClaimed := len(t.AssignedTo) > 0
+		hasAIFlag := t.AIAnalysis != nil && !t.AIAnalysis.Dismissed &&
+			(t.AIAnalysis.Analysis != "" || t.AIAnalysis.SuggestedAction != nil)
+
+		if isClosed {
+			counts["closed"]++
+		} else {
+			counts["openAll"]++
+			switch t.Type {
+			case CategoryChat:
+				counts["chatReports"]++
+				counts["allReports"]++
+			case CategoryPlayer:
+				counts["gameReports"]++
+				counts["allReports"]++
+			case CategoryAppeal:
+				counts["appeals"]++
+			case CategorySupport:
+				counts["support"]++
+			case CategoryBug:
+				counts["bugs"]++
+			case CategoryApplication:
+				counts["applications"]++
+			}
+			if isClaimed {
+				counts["claimed"]++
+			} else {
+				counts["unclaimed"]++
+			}
+			if hasAIFlag {
+				counts["aiFlagged"]++
+			}
+		}
+
+		// Apply status filter
+		switch statusFilter {
+		case "open":
+			if isClosed {
+				continue
+			}
+		case "claimed":
+			if isClosed || !isClaimed {
+				continue
+			}
+		case "unclaimed":
+			if isClosed || isClaimed {
+				continue
+			}
+		case "closed":
+			if !isClosed {
+				continue
+			}
+		}
+
+		// Apply bucket filter
+		switch bucket {
+		case "chat", "chat_report":
+			if t.Type != CategoryChat {
+				continue
+			}
+		case "player", "game", "player_report", "game_report":
+			if t.Type != CategoryPlayer {
+				continue
+			}
+		case "reports", "report":
+			if t.Type != CategoryChat && t.Type != CategoryPlayer {
+				continue
+			}
+		case "appeal", "appeals":
+			if t.Type != CategoryAppeal {
+				continue
+			}
+		case "support":
+			if t.Type != CategorySupport {
+				continue
+			}
+		case "bug", "bugs":
+			if t.Type != CategoryBug {
+				continue
+			}
+		case "application", "applications", "staff":
+			if t.Type != CategoryApplication {
+				continue
+			}
+		}
+
+		if priorityFilter != "" && priorityFilter != "all" && !strings.EqualFold(string(t.Priority), priorityFilter) {
+			continue
+		}
+		if aiFilter == "true" && !hasAIFlag {
+			continue
+		}
+		if aiFilter == "high" {
+			if !hasAIFlag || t.AIAnalysis.Confidence == nil || *t.AIAnalysis.Confidence < 0.7 {
+				continue
+			}
+		}
+		if assigneeFilter != "" {
+			found := false
+			for _, a := range t.AssignedTo {
+				if strings.EqualFold(a, assigneeFilter) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		if labelFilter != "" {
+			found := false
+			for _, lb := range t.Tags {
+				if strings.EqualFold(lb, labelFilter) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+
+		if search != "" {
+			match := strings.Contains(strings.ToLower(t.ID), search) ||
+				strings.Contains(strings.ToLower(t.Subject), search) ||
+				strings.Contains(strings.ToLower(t.CreatorName), search) ||
+				strings.Contains(strings.ToLower(t.CreatorUUID), search) ||
+				strings.Contains(strings.ToLower(t.ReportedPlayer), search) ||
+				strings.Contains(strings.ToLower(t.ReportedPlayerUUID), search)
+			if !match {
+				for _, cm := range t.ChatMessages {
+					if strings.Contains(strings.ToLower(cm.Content), search) || strings.Contains(strings.ToLower(cm.Sender), search) {
+						match = true
+						break
+					}
+				}
+			}
+			if !match {
+				for _, rp := range t.Replies {
+					if strings.Contains(strings.ToLower(rp.Content), search) {
+						match = true
+						break
+					}
+				}
+			}
+			if !match {
+				continue
+			}
+		}
+
+		filtered = append(filtered, t)
+	}
+
+	prioRank := func(p TicketPriority) int {
+		switch p {
+		case PriorityHigh:
+			return 3
+		case PriorityNormal:
+			return 2
+		default:
+			return 1
+		}
+	}
+
+	sort.Slice(filtered, func(i, j int) bool {
+		switch sortOpt {
+		case "oldest":
+			return filtered[i].CreatedAtMs < filtered[j].CreatedAtMs
+		case "priority":
+			pi, pj := prioRank(filtered[i].Priority), prioRank(filtered[j].Priority)
+			if pi != pj {
+				return pi > pj
+			}
+		case "ai_confidence":
+			ci, cj := 0.0, 0.0
+			if filtered[i].AIAnalysis != nil && filtered[i].AIAnalysis.Confidence != nil {
+				ci = *filtered[i].AIAnalysis.Confidence
+			}
+			if filtered[j].AIAnalysis != nil && filtered[j].AIAnalysis.Confidence != nil {
+				cj = *filtered[j].AIAnalysis.Confidence
+			}
+			if ci != cj {
+				return ci > cj
+			}
+		}
+		return filtered[i].CreatedAtMs > filtered[j].CreatedAtMs
+	})
+
+	total := len(filtered)
+	start := (page - 1) * limit
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"tickets": filtered[start:end],
+		"total":   total,
+		"page":    page,
+		"limit":   limit,
+		"counts":  counts,
+	})
+}
+
+func (h *Handler) triggerPanelAIAnalysis(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	id := chi.URLParam(r, "id")
+	res, err := h.service.RunTicketAIAnalysis(r.Context(), srv.ID, id, true)
+	if err != nil {
+		writeServiceErr(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"success":    true,
+		"aiAnalysis": res,
+	})
+}
+
+func (h *Handler) resolvePanelReport(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		ResolvedBy   string `json:"resolvedBy"`
+		Resolution   string `json:"resolution"`
+		PunishmentID string `json:"punishmentId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	actor := strings.TrimSpace(req.ResolvedBy)
+	if actor == "" {
+		actor = email
+	}
+	t, err := h.service.ResolveReport(r.Context(), srv, id, actor, req.Resolution, req.PunishmentID)
+	if err != nil {
+		writeServiceErr(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "ticket": t})
+}
+
+func (h *Handler) dismissPanelReport(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		DismissedBy string `json:"dismissedBy"`
+		Reason      string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	actor := strings.TrimSpace(req.DismissedBy)
+	if actor == "" {
+		actor = email
+	}
+	t, err := h.service.DismissReport(r.Context(), srv, id, actor, req.Reason)
+	if err != nil {
+		writeServiceErr(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "ticket": t})
+}
+
+// --- Structured AI Analysis Engine (LLM + Deterministic Fallback) ---
+
+type simplePunishmentChoice struct {
+	Ordinal     int32
+	Name        string
+	Category    string
+	Description string
+}
+
+func (s *Service) loadServerPunishmentChoices(ctx context.Context, serverID string) []simplePunishmentChoice {
+	var dataJSON string
+	err := s.store.DB().QueryRowContext(ctx,
+		`SELECT data_json FROM settings WHERE server_id = ? AND type = 'punishmentTypes' LIMIT 1`,
+		serverID,
+	).Scan(&dataJSON)
+	if err == nil && strings.TrimSpace(dataJSON) != "" {
+		var wrap modlv1.PanelPunishmentTypesResponse
+		if (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(dataJSON), &wrap) == nil && len(wrap.PunishmentTypes) > 0 {
+			out := make([]simplePunishmentChoice, 0, len(wrap.PunishmentTypes))
+			for _, pt := range wrap.PunishmentTypes {
+				ord := int32(0)
+				if pt.Ordinal != nil {
+					ord = *pt.Ordinal
+				} else if pt.Id != nil {
+					ord = *pt.Id
+				}
+				out = append(out, simplePunishmentChoice{
+					Ordinal:     ord,
+					Name:        pt.Name,
+					Category:    pt.Category,
+					Description: pt.StaffDescription,
+				})
+			}
+			return out
+		}
+	}
+	return []simplePunishmentChoice{
+		{Ordinal: 6, Name: "Chat Abuse", Category: "Social", Description: "Spam, flooding, cap abuse, or disruptive chat behavior"},
+		{Ordinal: 7, Name: "Anti Social", Category: "Social", Description: "Harassment, hate speech, slurs, toxicity, or bullying"},
+		{Ordinal: 8, Name: "Targeting", Category: "Social", Description: "Targeted harassment, doxxing threats, or witch-hunting"},
+		{Ordinal: 9, Name: "Bad Content", Category: "Social", Description: "NSFW content, advertising server IPs, or scam/phishing links"},
+		{Ordinal: 13, Name: "Game Abuse", Category: "Gameplay", Description: "Bug abuse, glitching, lag machines, or exploits"},
+		{Ordinal: 14, Name: "Cheating", Category: "Gameplay", Description: "Hacked clients, KillAura, Fly, X-Ray, ESP, or macros"},
+		{Ordinal: 17, Name: "Systems Abuse", Category: "Gameplay", Description: "Item duplication, economy exploits, or server crashing"},
+	}
+}
+
+func (s *Service) RunTicketAIAnalysis(ctx context.Context, serverID, ticketID string, force bool) (*AIAnalysisResult, error) {
+	t, err := s.store.FindByID(ctx, serverID, ticketID)
+	if err != nil {
+		return nil, err
+	}
+
+	if !force {
+		aiSettings := &modlv1.AIModerationSettings{}
+		if !s.store.LoadSettingProto(ctx, serverID, "aiModeration", aiSettings) || !aiSettings.EnableAiReview {
+			return t.AIAnalysis, nil
+		}
+	}
+
+	choices := s.loadServerPunishmentChoices(ctx, serverID)
+	choiceMap := make(map[int32]simplePunishmentChoice, len(choices))
+	var catalogLines []string
+	for _, c := range choices {
+		choiceMap[c.Ordinal] = c
+		if c.Ordinal >= 6 {
+			catalogLines = append(catalogLines, fmt.Sprintf("- ordinal %d: %s (%s) — %s", c.Ordinal, c.Name, c.Category, c.Description))
+		}
+	}
+
+	var transcriptLines []string
+	for idx, cm := range t.ChatMessages {
+		if cm.Sender != "" {
+			transcriptLines = append(transcriptLines, fmt.Sprintf("[%d] %s: %s", idx, cm.Sender, cm.Content))
+		} else {
+			transcriptLines = append(transcriptLines, fmt.Sprintf("[%d] %s", idx, cm.Content))
+		}
+	}
+	var replyLines []string
+	for _, rp := range t.Replies {
+		replyLines = append(replyLines, fmt.Sprintf("%s: %s", rp.Name, rp.Content))
+	}
+
+	var res *AIAnalysisResult
+	if s.aiClient != nil && s.aiClient.EnabledForServer(ctx, serverID) {
+		sysPrompt := "You are OrbitalSMP's Minecraft moderation AI. Analyze the report and respond ONLY with valid JSON matching: " +
+			`{"analysis":"2-3 concise sentences explaining the evidence and rule assessment","confidence":0.88,"severity":"low|regular|severe","violationFound":true,"recommendedOrdinal":7,"recommendedReason":"Concise player-facing reason","flaggedIndices":[0,2]}` +
+			"\nAvailable punishment ordinals:\n" + strings.Join(catalogLines, "\n")
+		userPrompt := fmt.Sprintf(
+			"Ticket #%s (%s)\nSubject: %s\nReported Player: %s (%s)\nReporter: %s\nReport Notes:\n%s\nAttached Chat Transcript:\n%s",
+			t.ID, t.Type, t.Subject,
+			nonEmpty(t.ReportedPlayer, "Unknown"), t.ReportedPlayerUUID,
+			nonEmpty(t.CreatorName, "Unknown"),
+			strings.Join(replyLines, "\n"),
+			strings.Join(transcriptLines, "\n"),
+		)
+		raw, llmErr := s.aiClient.GenerateForServer(ctx, serverID, sysPrompt, userPrompt)
+		if llmErr == nil && strings.TrimSpace(raw) != "" {
+			res = parseLLMVerdictJSON(raw, choiceMap)
+		}
+	}
+
+	if res == nil {
+		res = buildHeuristicVerdict(t, choiceMap)
+	}
+
+	t.AIAnalysis = res
+	t.UpdatedAtMs = httpx.NowMs()
+	if err := s.store.SaveTicket(ctx, t); err != nil {
+		return nil, err
+	}
+	s.InvalidateTickets(serverID, ticketID)
+	return res, nil
+}
+
+func parseLLMVerdictJSON(raw string, choiceMap map[int32]simplePunishmentChoice) *AIAnalysisResult {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.TrimPrefix(cleaned, "```json")
+	cleaned = strings.TrimPrefix(cleaned, "```")
+	cleaned = strings.TrimSuffix(cleaned, "```")
+	cleaned = strings.TrimSpace(cleaned)
+	if start := strings.Index(cleaned, "{"); start >= 0 {
+		if end := strings.LastIndex(cleaned, "}"); end > start {
+			cleaned = cleaned[start : end+1]
+		}
+	}
+
+	var parsed struct {
+		Analysis           string   `json:"analysis"`
+		Confidence         *float64 `json:"confidence"`
+		Severity           string   `json:"severity"`
+		ViolationFound     *bool    `json:"violationFound"`
+		RecommendedOrdinal *int32   `json:"recommendedOrdinal"`
+		RecommendedReason  string   `json:"recommendedReason"`
+		FlaggedIndices     []int    `json:"flaggedIndices"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil || strings.TrimSpace(parsed.Analysis) == "" {
+		return &AIAnalysisResult{
+			Analysis:     strings.TrimSpace(raw),
+			AnalyzedAtMs: httpx.NowMs(),
+			RawResponse:  raw,
+			Mode:         "llm",
+		}
+	}
+
+	sev := strings.ToLower(strings.TrimSpace(parsed.Severity))
+	if sev != "low" && sev != "severe" {
+		sev = "regular"
+	}
+
+	out := &AIAnalysisResult{
+		Analysis:              strings.TrimSpace(parsed.Analysis),
+		Confidence:            parsed.Confidence,
+		AnalyzedAtMs:          httpx.NowMs(),
+		RawResponse:           raw,
+		Severity:              sev,
+		FlaggedMessageIndices: parsed.FlaggedIndices,
+		RecommendedReason:     strings.TrimSpace(parsed.RecommendedReason),
+		Mode:                  "llm",
+	}
+	violation := parsed.ViolationFound == nil || *parsed.ViolationFound
+	if violation && parsed.RecommendedOrdinal != nil && *parsed.RecommendedOrdinal >= 0 {
+		ord := *parsed.RecommendedOrdinal
+		out.SuggestedAction = &SuggestedAction{
+			PunishmentTypeID: ord,
+			Severity:         sev,
+		}
+		if ch, ok := choiceMap[ord]; ok {
+			out.RecommendedPunishmentName = ch.Name
+			out.RecommendedCategory = ch.Category
+		}
+	}
+	return out
+}
+
+var (
+	reLinkOrIP  = regexp.MustCompile(`(?i)(https?://|discord\.gg/|mc\.[a-z0-9.-]+\.[a-z]{2,}|play\.[a-z0-9.-]+\.[a-z]{2,}|\b\d{1,3}(?:\.\d{1,3}){3}\b)`)
+	reSevereTox = regexp.MustCompile(`(?i)\b(kys|kill yourself|dox|doxx|swat|ddos|n[i1]gg|f[a4]gg|r[a4]pe)\b`)
+	reModTox    = regexp.MustCompile(`(?i)\b(trash|idiot|moron|stupid|loser|stfu|shut up|bitch|fuck|shit|asshole|retard|scam)\b`)
+	reCheats    = regexp.MustCompile(`(?i)\b(killaura|kill aura|xray|x-ray|flyhack|reach|aimbot|autoclicker|baritone|esp|scaffold|antikb|velocity)\b`)
+	reExploits  = regexp.MustCompile(`(?i)\b(dupe|duping|duplication|lag machine|crasher|exploit|glitch)\b`)
+)
+
+func buildHeuristicVerdict(t *Ticket, choiceMap map[int32]simplePunishmentChoice) *AIAnalysisResult {
+	flagged := make([]int, 0)
+	reportedLower := strings.ToLower(strings.TrimSpace(t.ReportedPlayer))
+	var severeHits, toxHits, linkHits, spamHits int
+	seenMsg := make(map[string]int)
+
+	for idx, cm := range t.ChatMessages {
+		senderLower := strings.ToLower(strings.TrimSpace(cm.Sender))
+		isTarget := reportedLower == "" || senderLower == "" || senderLower == reportedLower || strings.Contains(senderLower, reportedLower)
+		if !isTarget {
+			continue
+		}
+		text := strings.TrimSpace(cm.Content)
+		if text == "" {
+			continue
+		}
+		normText := strings.ToLower(text)
+		seenMsg[normText]++
+
+		hit := false
+		if reSevereTox.MatchString(text) {
+			severeHits++
+			hit = true
+		} else if reLinkOrIP.MatchString(text) {
+			linkHits++
+			hit = true
+		} else if reModTox.MatchString(text) {
+			toxHits++
+			hit = true
+		}
+		if seenMsg[normText] >= 3 || (len(text) >= 14 && uppercaseRatio(text) > 0.78) {
+			spamHits++
+			hit = true
+		}
+		if hit {
+			flagged = append(flagged, idx)
+		}
+	}
+
+	var combinedText strings.Builder
+	combinedText.WriteString(t.Subject + " ")
+	for _, rp := range t.Replies {
+		combinedText.WriteString(rp.Content + " ")
+	}
+	fullContext := combinedText.String()
+
+	conf := 0.42
+	sev := "low"
+	var recOrd int32 = -1
+	recReason := ""
+	summary := "Automated Heuristic Scan (no external LLM key configured): No clear high-confidence rule violation pattern was detected in the attached messages. Manual moderator review is recommended."
+
+	if severeHits > 0 {
+		conf = 0.94
+		sev = "severe"
+		recOrd = 8 // Targeting / Severe Harassment
+		recReason = "Severe harassment / threats in chat (Ticket #" + t.ID + ")"
+		summary = fmt.Sprintf("Detected %d high-severity harassment/threat message(s) from %s in the attached transcript. Immediate severe enforcement is recommended.", severeHits, nonEmpty(t.ReportedPlayer, "reported player"))
+	} else if linkHits > 0 {
+		conf = 0.88
+		sev = "regular"
+		recOrd = 9 // Bad Content / Advertising
+		recReason = "Advertising / unauthorized external links in chat (Ticket #" + t.ID + ")"
+		summary = fmt.Sprintf("Detected %d external link or server IP advertisement message(s) from %s in the attached chat log.", linkHits, nonEmpty(t.ReportedPlayer, "reported player"))
+	} else if toxHits > 0 {
+		conf = 0.81
+		sev = "regular"
+		if toxHits >= 3 {
+			conf = 0.87
+		}
+		recOrd = 7 // Anti Social
+		recReason = "Toxic / disrespectful chat behavior (Ticket #" + t.ID + ")"
+		summary = fmt.Sprintf("Detected %d toxic/harassing chat line(s) sent by %s in the report window.", toxHits, nonEmpty(t.ReportedPlayer, "reported player"))
+	} else if spamHits > 0 {
+		conf = 0.78
+		sev = "low"
+		recOrd = 6 // Chat Abuse
+		recReason = "Chat spam / flooding (Ticket #" + t.ID + ")"
+		summary = fmt.Sprintf("Detected repeated flooding or excessive caps (%d flagged lines) from %s.", spamHits, nonEmpty(t.ReportedPlayer, "reported player"))
+	} else if t.Type == CategoryPlayer && reExploits.MatchString(fullContext) {
+		conf = 0.76
+		sev = "severe"
+		recOrd = 17 // Systems Abuse
+		recReason = "Duplication / exploit abuse (Ticket #" + t.ID + ")"
+		summary = "Report describes duplication or server exploit behavior. Verify logs/evidence before applying Systems Abuse sanction."
+	} else if t.Type == CategoryPlayer && reCheats.MatchString(fullContext) {
+		conf = 0.74
+		sev = "regular"
+		recOrd = 14 // Cheating
+		recReason = "Unfair advantage / hacked client combat or movement (Ticket #" + t.ID + ")"
+		summary = "Gameplay report references unfair client modifications (combat/movement/X-Ray). Verify replay or anticheat logs and apply Cheating ban if confirmed."
+	}
+
+	out := &AIAnalysisResult{
+		Analysis:              summary,
+		Confidence:            &conf,
+		AnalyzedAtMs:          httpx.NowMs(),
+		Severity:              sev,
+		FlaggedMessageIndices: flagged,
+		RecommendedReason:     recReason,
+		Mode:                  "heuristic",
+	}
+	if recOrd >= 0 {
+		out.SuggestedAction = &SuggestedAction{
+			PunishmentTypeID: recOrd,
+			Severity:         sev,
+		}
+		if ch, ok := choiceMap[recOrd]; ok {
+			out.RecommendedPunishmentName = ch.Name
+			out.RecommendedCategory = ch.Category
+		}
+	}
+	return out
+}
+
+func uppercaseRatio(s string) float64 {
+	letters := 0
+	upper := 0
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			letters++
+			if r >= 'A' && r <= 'Z' {
+				upper++
+			}
+		}
+	}
+	if letters < 6 {
+		return 0
+	}
+	return float64(upper) / float64(letters)
+}
+
+
+func (h *Handler) patchPanelTicketTriage(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
+	id := chi.URLParam(r, "id")
+	t, err := h.store.FindByID(r.Context(), srv.ID, id)
+	if err != nil {
+		writeServiceErr(w, r, err)
+		return
+	}
+	var req struct {
+		Status     *string   `json:"status"`
+		Priority   *string   `json:"priority"`
+		AssignedTo *[]string `json:"assignedTo"`
+		Tags       *[]string `json:"tags"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
+		return
+	}
+	wasClosed := t.Status.IsTerminal()
+	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
+		if st, sErr := ParseTicketStatus(*req.Status); sErr == nil {
+			t.ApplyLifecycleStatus(st)
+		}
+	}
+	if req.Priority != nil && strings.TrimSpace(*req.Priority) != "" {
+		if pr, pErr := ParseTicketPriority(*req.Priority); pErr == nil {
+			t.Priority = pr
+		}
+	}
+	if req.AssignedTo != nil {
+		t.AssignedTo = NormalizeAssignees(*req.AssignedTo)
+	}
+	if req.Tags != nil {
+		t.Tags = *req.Tags
+	}
+	t.UpdatedAtMs = httpx.NowMs()
+	if err := h.store.SaveTicket(r.Context(), t); err != nil {
+		writeServiceErr(w, r, err)
+		return
+	}
+	if !wasClosed && t.Status.IsTerminal() {
+		h.service.NotifyTicketClosed(r.Context(), srv, t)
+	}
+	h.service.InvalidateTickets(srv.ID, t.ID)
+	_ = email
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "ticket": t})
+}

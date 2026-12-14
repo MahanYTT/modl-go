@@ -48,8 +48,10 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequirePanelPolicy(h.perms, models.AccessPolicy{Rule: models.RulePlayerAccess}))
 			r.Get("/", h.panelSearchPlayers)
+			r.Get("/directory", h.panelGetPlayersDirectory)
 			r.Post("/", h.panelCreatePlayer)
 			r.Get("/punishments/search", h.panelSearchPunishments)
+			r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
 			r.Get("/punishments/{punishmentId}", h.panelGetPunishmentByID)
 			r.Get("/punishments/{punishmentId}/linked-bans", h.panelGetLinkedBans)
 			r.Get("/{uuid}", h.panelGetPlayer)
@@ -62,9 +64,14 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Post("/{uuid}/punishments/{punishmentId}/notes", h.panelAddPunishmentNote)
 			r.Post("/{uuid}/punishments/{punishmentId}/evidence", h.panelAddEvidence)
 			r.Post("/{uuid}/punishments/{punishmentId}/tickets", h.panelModifyPunishmentTickets)
+			r.Get("/{uuid}/logs", h.panelGetPlayerScopedLogs)
 			r.Get("/{uuid}/linked", h.panelGetLinkedAccounts)
 			r.Post("/{uuid}/find-linked", h.panelFindAndLinkAccounts)
 		})
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(httpx.RequirePanelPolicy(h.perms, models.AccessPolicy{Rule: models.RulePlayerAccess}))
+		r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
 	})
 }
 

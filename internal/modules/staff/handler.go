@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -26,6 +27,15 @@ type Handler struct {
 	mailer *email.Sender
 	hub    *realtime.Hub
 	roles  *role.Handler
+}
+
+
+func decodedParam(r *http.Request, key string) string {
+	raw := chi.URLParam(r, key)
+	if u, err := url.PathUnescape(raw); err == nil {
+		return strings.TrimSpace(u)
+	}
+	return strings.TrimSpace(raw)
 }
 
 func NewHandler(db *sql.DB, cfg *config.Config, mailer *email.Sender, hub *realtime.Hub, roles *role.Handler) *Handler {
@@ -122,6 +132,7 @@ func (h *Handler) roleNameMap(ctx context.Context, serverID string) map[string]s
 	for _, rl := range roles {
 		m[rl.ID] = rl.Name
 	}
+	m[role.SuperAdminRoleID] = "Super Admin"
 	return m
 }
 
@@ -129,6 +140,9 @@ func (h *Handler) resolveRoleID(ctx context.Context, serverID, roleInput string)
 	roleInput = strings.TrimSpace(roleInput)
 	if roleInput == "" {
 		return ""
+	}
+	if strings.EqualFold(roleInput, role.SuperAdminRoleID) || strings.EqualFold(roleInput, "Super Admin") {
+		return role.SuperAdminRoleID
 	}
 	roles, _ := h.roles.EnsureDefaultRoles(ctx, serverID)
 	for _, rl := range roles {
@@ -139,10 +153,13 @@ func (h *Handler) resolveRoleID(ctx context.Context, serverID, roleInput string)
 	return roleInput
 }
 
-func (h *Handler) toProtoStaff(s staffRow, roleNames map[string]string) *modlv1.StaffResponse {
+func (h *Handler) toProtoStaff(srv *models.Server, s staffRow, roleNames map[string]string) *modlv1.StaffResponse {
 	rName := roleNames[s.RoleID]
 	if rName == "" {
 		rName = s.RoleID
+	}
+	if srv != nil && h.roles.IsSuperAdmin(srv, s.Email) {
+		rName = "Super Admin"
 	}
 	return &modlv1.StaffResponse{
 		Id:                        s.ID,
@@ -172,7 +189,7 @@ func (h *Handler) getAllPanelStaff(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(s.Email, srv.AdminEmail) {
 			adminFound = true
 		}
-		pb = append(pb, h.toProtoStaff(s, roleNames))
+		pb = append(pb, h.toProtoStaff(srv, s, roleNames))
 	}
 	if !adminFound && srv.AdminEmail != "" {
 		pb = append([]*modlv1.StaffResponse{{
@@ -214,7 +231,7 @@ func (h *Handler) getAllPanelStaff(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) checkUsername(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	username := strings.TrimSpace(chi.URLParam(r, "username"))
+	username := decodedParam(r, "username")
 	var c int
 	_ = h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM staff WHERE server_id = ? AND LOWER(username) = ?`, srv.ID, strings.ToLower(username)).Scan(&c)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.CheckUsernameResponse{Exists: c > 0})
@@ -222,14 +239,25 @@ func (h *Handler) checkUsername(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getStaffByUsername(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	username := strings.TrimSpace(chi.URLParam(r, "username"))
+	username := decodedParam(r, "username")
 	list, _ := h.listStaff(r.Context(), srv.ID)
 	roleNames := h.roleNameMap(r.Context(), srv.ID)
 	for _, s := range list {
 		if strings.EqualFold(s.Username, username) || s.ID == username || strings.EqualFold(s.Email, username) {
-			httpx.WriteProto(w, r, http.StatusOK, h.toProtoStaff(s, roleNames))
+			httpx.WriteProto(w, r, http.StatusOK, h.toProtoStaff(srv, s, roleNames))
 			return
 		}
+	}
+	if srv.AdminEmail != "" && (strings.EqualFold(username, role.SuperAdminRoleID) || strings.EqualFold(username, srv.AdminEmail) || strings.EqualFold(username, strings.Split(srv.AdminEmail, "@")[0])) {
+		httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffResponse{
+			Id:        role.SuperAdminRoleID,
+			Email:     srv.AdminEmail,
+			Username:  strings.Split(srv.AdminEmail, "@")[0],
+			Role:      "Super Admin",
+			Status:    "active",
+			CreatedAt: srv.CreatedAt,
+		})
+		return
 	}
 	httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
 }
@@ -267,13 +295,14 @@ func (h *Handler) createStaff(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusConflict, "Staff member already exists")
 		return
 	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, s.ID)
-	httpx.WriteProto(w, r, http.StatusCreated, h.toProtoStaff(s, h.roleNameMap(r.Context(), srv.ID)))
+	httpx.WriteProto(w, r, http.StatusCreated, h.toProtoStaff(srv, s, h.roleNameMap(r.Context(), srv.ID)))
 }
 
 func (h *Handler) updateStaff(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	target := strings.TrimSpace(chi.URLParam(r, "username"))
+	target := decodedParam(r, "username")
 	var req modlv1.UpdateStaffRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -304,13 +333,14 @@ func (h *Handler) updateStaff(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update staff")
 		return
 	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, found.ID)
-	httpx.WriteProto(w, r, http.StatusOK, h.toProtoStaff(*found, h.roleNameMap(r.Context(), srv.ID)))
+	httpx.WriteProto(w, r, http.StatusOK, h.toProtoStaff(srv, *found, h.roleNameMap(r.Context(), srv.ID)))
 }
 
 func (h *Handler) updateStaffRole(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
+	id := decodedParam(r, "id")
 	var req modlv1.UpdateStaffRoleRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -329,16 +359,18 @@ func (h *Handler) updateStaffRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
 		return
 	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, id)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Staff role updated"})
 }
 
 func (h *Handler) deleteStaff(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
+	id := decodedParam(r, "id")
 	res, err := h.db.ExecContext(r.Context(), `DELETE FROM staff WHERE server_id = ? AND (id = ? OR LOWER(email) = ?)`, srv.ID, id, strings.ToLower(id))
 	if err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {
+			h.touchPermissionsTimestamp(r.Context(), srv.ID)
 			h.invalidateStaff(srv.ID, id)
 			httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Staff member removed"})
 			return
@@ -406,7 +438,7 @@ func (h *Handler) inviteStaff(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) resendInvitation(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
+	id := decodedParam(r, "id")
 	var em, token string
 	err := h.db.QueryRowContext(r.Context(), `SELECT email, token FROM invitations WHERE server_id = ? AND id = ? LIMIT 1`, srv.ID, id).Scan(&em, &token)
 	if err != nil {
@@ -459,6 +491,7 @@ func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM invitations WHERE id = ?`, id)
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, "")
 	roleName := h.roleNameMap(r.Context(), srv.ID)[roleID]
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.AcceptInvitationResponse{
@@ -473,7 +506,7 @@ func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) assignMinecraftPlayer(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	emailParam := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "email")))
+	emailParam := strings.ToLower(decodedParam(r, "email"))
 	var req modlv1.AssignMinecraftPlayerRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -487,20 +520,53 @@ func (h *Handler) assignMinecraftPlayer(w http.ResponseWriter, r *http.Request) 
 	if req.MinecraftUsername != nil {
 		userStr = strings.TrimSpace(*req.MinecraftUsername)
 	}
+	now := httpx.NowMs()
 	res, err := h.db.ExecContext(r.Context(),
-		`UPDATE staff SET assigned_minecraft_uuid = ?, assigned_minecraft_username = ?, updated_at = ? WHERE server_id = ? AND (LOWER(email) = ? OR id = ?)`,
-		uuidStr, userStr, httpx.NowMs(), srv.ID, emailParam, emailParam)
+		`UPDATE staff SET assigned_minecraft_uuid = ?, assigned_minecraft_username = ?, updated_at = ? WHERE server_id = ? AND (LOWER(email) = ? OR LOWER(id) = ?)`,
+		uuidStr, userStr, now, srv.ID, emailParam, emailParam)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to assign Minecraft player")
 		return
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
-		return
+		// Auto-upsert super-admin staff record when emailParam matches srv.AdminEmail or "super-admin"
+		adminEmail := strings.ToLower(strings.TrimSpace(srv.AdminEmail))
+		if adminEmail != "" && (strings.EqualFold(emailParam, adminEmail) || strings.EqualFold(emailParam, role.SuperAdminRoleID)) {
+			username := strings.Split(adminEmail, "@")[0]
+			if username == "" {
+				username = "Admin"
+			}
+			_, upErr := h.db.ExecContext(r.Context(), `
+				INSERT INTO staff (
+					id, server_id, email, username, role_id,
+					assigned_minecraft_uuid, assigned_minecraft_username,
+					language, date_format, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, 'en', 'MM/dd/yyyy', ?, ?)
+				ON CONFLICT(server_id, email) DO UPDATE SET
+					assigned_minecraft_uuid = excluded.assigned_minecraft_uuid,
+					assigned_minecraft_username = excluded.assigned_minecraft_username,
+					updated_at = excluded.updated_at`,
+				httpx.NewID(), srv.ID, adminEmail, username, role.SuperAdminRoleID,
+				uuidStr, userStr, now, now,
+			)
+			if upErr != nil {
+				httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to create Super Admin staff record")
+				return
+			}
+		} else {
+			httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
+			return
+		}
 	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, "")
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Minecraft player assigned"})
+}
+
+func (h *Handler) touchPermissionsTimestamp(ctx context.Context, serverID string) {
+	now := httpx.NowMs()
+	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET staff_permissions_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, serverID)
 }
 
 func (h *Handler) getAvailablePlayers(w http.ResponseWriter, r *http.Request) {
@@ -533,6 +599,9 @@ func (h *Handler) buildMinecraftStaffSummary(ctx context.Context, srv *models.Se
 		if rName == "" {
 			rName = s.RoleID
 		}
+		if h.roles.IsSuperAdmin(srv, s.Email) {
+			rName = "Super Admin"
+		}
 		out = append(out, &modlv1.MinecraftStaffSummaryResponse{
 			Id:                s.ID,
 			Username:          s.Username,
@@ -561,6 +630,9 @@ func (h *Handler) buildMinecraftStaffPerms(ctx context.Context, srv *models.Serv
 		if rName == "" {
 			rName = s.RoleID
 		}
+		if h.roles.IsSuperAdmin(srv, s.Email) {
+			rName = "Super Admin"
+		}
 		out = append(out, &modlv1.MinecraftStaffPermissionsResponse{
 			MinecraftUuid:     s.AssignedMinecraftUUID,
 			MinecraftUsername: s.AssignedMinecraftUsername,
@@ -588,7 +660,7 @@ func (h *Handler) getMinecraftStaffPermsV1(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) updateMinecraftStaffRoleV1(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
+	id := decodedParam(r, "id")
 	var body struct {
 		Role string `json:"role"`
 	}
@@ -603,6 +675,7 @@ func (h *Handler) updateMinecraftStaffRoleV1(w http.ResponseWriter, r *http.Requ
 		httpx.WriteJSON(w, http.StatusNotFound, map[string]any{"status": 404, "message": "Staff member not found"})
 		return
 	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, id)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": 200, "success": true})
 }
@@ -645,7 +718,7 @@ func (h *Handler) getMinecraftStaffPermsV3(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) updateMinecraftStaffRoleV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
+	id := decodedParam(r, "id")
 	var req modlv1.UpdateStaffRoleRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -658,6 +731,7 @@ func (h *Handler) updateMinecraftStaffRoleV3(w http.ResponseWriter, r *http.Requ
 		httpx.WriteProto(w, r, http.StatusNotFound, &modlv1.MinecraftStaffOperationResponse{Status: 404, Success: false})
 		return
 	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, id)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftStaffOperationResponse{Status: 200, Success: true})
 }
@@ -724,7 +798,7 @@ func (h *Handler) verify2FAToken(w http.ResponseWriter, r *http.Request) {
 	if h.hub != nil && mcUUID != "" {
 		h.hub.PushStaff2FA(srv.ID, []*modlv1.SyncStaff2FaVerification{{MinecraftUuid: mcUUID}})
 	}
-	_ = json.NewEncoder // keep import clean if needed
+	_ = json.NewEncoder
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.Staff2FaVerifyResponse{Status: "verified"})
 }
 

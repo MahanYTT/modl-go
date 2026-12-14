@@ -31,7 +31,6 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 	r.Get("/players/{uuid}/replays", h.emptyReplays)
 	r.Get("/replays", h.emptyReplays)
 	r.Get("/replays/{id}", h.notFoundReplay)
-	r.Get("/settings/ai-punishment-types", h.emptyAIPunishmentTypes)
 	r.Post("/settings/test-database", h.testDatabase)
 }
 

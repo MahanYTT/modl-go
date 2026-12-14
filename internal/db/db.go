@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -43,7 +44,60 @@ func Open(dbPath string) (*sql.DB, error) {
 		_ = database.Close()
 		return nil, fmt.Errorf("run init migration: %w", err)
 	}
+	if err := runIdempotentMigrations(database); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("run incremental migrations: %w", err)
+	}
 	return database, nil
+}
+
+func runIdempotentMigrations(database *sql.DB) error {
+	hasPasswordCol, err := columnExists(database, "staff", "password_hash")
+	if err != nil {
+		return err
+	}
+	if !hasPasswordCol {
+		if _, err := database.Exec(`ALTER TABLE staff ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+	}
+
+	extraIndexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_chat_logs_server_name_ts ON chat_logs(server_id, server_name, timestamp DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_command_logs_server_name_ts ON command_logs(server_id, server_name, timestamp DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_reported_uuid ON tickets(server_id, reported_player_uuid, created_at DESC)`,
+	}
+	for _, stmt := range extraIndexes {
+		if _, err := database.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func columnExists(database *sql.DB, tableName, colName string) (bool, error) {
+	rows, err := database.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, tableName))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, colName) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func isMemoryURI(p string) bool {
