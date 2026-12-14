@@ -716,7 +716,7 @@ func (h *Handler) savePunishmentTypes(ctx context.Context, serverID string, type
 		ON CONFLICT(server_id, type) DO UPDATE SET data_json=excluded.data_json, version=settings.version+1, updated_at=excluded.updated_at`,
 		httpx.NewID(), serverID, string(b), now,
 	)
-	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET punishment_types_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, serverID)
+	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET punishment_types_updated_at = ?, staff_permissions_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, now, serverID)
 }
 
 func (h *Handler) getPanelPunishmentTypes(w http.ResponseWriter, r *http.Request) {

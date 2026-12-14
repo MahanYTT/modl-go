@@ -153,6 +153,9 @@ func (h *Handler) HasPermission(ctx context.Context, srv *models.Server, roleID,
 	if roleID == "" {
 		return false
 	}
+	if roleID == SuperAdminRoleID {
+		return true
+	}
 	role, err := h.findRoleByID(ctx, srv.ID, roleID)
 	if err != nil || role == nil {
 		return false
@@ -166,6 +169,9 @@ func (h *Handler) HasPermission(ctx context.Context, srv *models.Server, roleID,
 func (h *Handler) HasAnyWithPrefix(ctx context.Context, srv *models.Server, roleID, prefix string) bool {
 	if roleID == "" {
 		return false
+	}
+	if roleID == SuperAdminRoleID {
+		return true
 	}
 	role, err := h.findRoleByID(ctx, srv.ID, roleID)
 	if err != nil || role == nil {
@@ -242,20 +248,33 @@ func (h *Handler) allPermissionIDs(ctx context.Context, serverID string) []strin
 
 func (h *Handler) punishmentPermissions(ctx context.Context, serverID string) []models.Permission {
 	var dataJSON string
-	err := h.db.QueryRowContext(ctx, `SELECT data_json FROM settings WHERE server_id = ? AND type = 'punishment_types' LIMIT 1`, serverID).Scan(&dataJSON)
+	err := h.db.QueryRowContext(ctx, `SELECT data_json FROM settings WHERE server_id = ? AND type IN ('punishmentTypes', 'punishment_types') ORDER BY CASE WHEN type = 'punishmentTypes' THEN 0 ELSE 1 END LIMIT 1`, serverID).Scan(&dataJSON)
 	if err != nil || dataJSON == "" {
 		return nil
 	}
-	var raw struct {
-		Types []struct {
-			Name string `json:"name"`
-		} `json:"types"`
+	type ptItem struct {
+		Name string `json:"name"`
 	}
-	if json.Unmarshal([]byte(dataJSON), &raw) != nil {
+	var items []ptItem
+	var raw struct {
+		PunishmentTypes []ptItem `json:"punishmentTypes"`
+		Types           []ptItem `json:"types"`
+	}
+	if json.Unmarshal([]byte(dataJSON), &raw) == nil {
+		if len(raw.PunishmentTypes) > 0 {
+			items = raw.PunishmentTypes
+		} else if len(raw.Types) > 0 {
+			items = raw.Types
+		}
+	}
+	if len(items) == 0 {
+		_ = json.Unmarshal([]byte(dataJSON), &items)
+	}
+	if len(items) == 0 {
 		return nil
 	}
-	out := make([]models.Permission, 0, len(raw.Types))
-	for _, t := range raw.Types {
+	out := make([]models.Permission, 0, len(items))
+	for _, t := range items {
 		if t.Name == "" {
 			continue
 		}
