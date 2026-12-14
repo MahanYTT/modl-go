@@ -590,6 +590,7 @@ func defaultPunishmentTypes() []*modlv1.PunishmentType {
 	lvl := func(f, m, hb *modlv1.DurationDetail) *modlv1.OffenseLevelDurations {
 		return &modlv1.OffenseLevelDurations{First: f, Medium: m, Habitual: hb}
 	}
+	boolPtr := func(b bool) *bool { return &b }
 	mk := func(ord int32, name, cat, staffDesc, playerDesc string, cust, appeal, altBlock, wipe bool, durs *modlv1.PunishmentDurations, pts *modlv1.PunishmentPoints) *modlv1.PunishmentType {
 		return &modlv1.PunishmentType{
 			Id:                &ord,
@@ -606,20 +607,94 @@ func defaultPunishmentTypes() []*modlv1.PunishmentType {
 			Points:            pts,
 		}
 	}
+	perm := dur(0, "PERMANENT", "PERMANENT")
+
+	securityBan := mk(5, "Security Alert", "GAMEPLAY", "Lock a compromised or suspicious account until secured", "Your account has been locked for security reasons. Please secure it and appeal.", true, true, false, false, nil, nil)
+	securityBan.SingleSeverityPunishment = boolPtr(true)
+	securityBan.SingleSeverityDurations = lvl(perm, perm, perm)
+
+	badUsername := mk(10, "Bad Username", "SOCIAL", "Restrict player until their offensive or impersonating username is changed", "Your username violates OrbitalSMP rules. Change your username and appeal to rejoin.", true, true, false, false, nil, &modlv1.PunishmentPoints{Low: 2, Regular: 4, Severe: 8})
+	badUsername.SingleSeverityPunishment = boolPtr(true)
+	badUsername.PermanentUntilUsernameChange = boolPtr(true)
+	badUsername.SingleSeverityDurations = lvl(perm, perm, perm)
+
+	badSkin := mk(11, "Bad Skin", "SOCIAL", "Restrict player until their offensive or inappropriate skin/cape is changed", "Your skin violates OrbitalSMP rules. Change your skin and appeal to rejoin.", true, true, false, false, nil, &modlv1.PunishmentPoints{Low: 2, Regular: 4, Severe: 8})
+	badSkin.SingleSeverityPunishment = boolPtr(true)
+	badSkin.PermanentUntilSkinChange = boolPtr(true)
+	badSkin.SingleSeverityDurations = lvl(perm, perm, perm)
+
 	return []*modlv1.PunishmentType{
-		mk(0, "Kick", "GAMEPLAY", "Kick a player from the server", "You were kicked from the server", false, false, false, false, nil, nil),
-		mk(1, "Warn", "SOCIAL", "Issue an official warning", "You received a warning", true, false, false, false, nil, &modlv1.PunishmentPoints{Low: 1, Regular: 2, Severe: 5}),
-		mk(2, "Mute", "SOCIAL", "Mute a player in chat", "You are muted in chat", true, true, true, false, &modlv1.PunishmentDurations{
+		// Core manual punishment types (0..5)
+		mk(0, "Kick", "GAMEPLAY", "Kick a player from the server", "You were kicked from OrbitalSMP", false, false, false, false, nil, nil),
+		mk(1, "Warn", "SOCIAL", "Issue an official warning", "You received an official warning on OrbitalSMP", true, false, false, false, nil, &modlv1.PunishmentPoints{Low: 1, Regular: 2, Severe: 5}),
+		mk(2, "Mute", "SOCIAL", "Mute a player in chat", "You are muted in chat on OrbitalSMP", true, true, true, false, &modlv1.PunishmentDurations{
 			Low:     lvl(dur(1, "HOURS", "TEMPORARY"), dur(6, "HOURS", "TEMPORARY"), dur(1, "DAYS", "TEMPORARY")),
 			Regular: lvl(dur(1, "DAYS", "TEMPORARY"), dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY")),
-			Severe:  lvl(dur(7, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), dur(0, "PERMANENT", "PERMANENT")),
+			Severe:  lvl(dur(7, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), perm),
 		}, &modlv1.PunishmentPoints{Low: 2, Regular: 5, Severe: 10}),
-		mk(3, "Ban", "GAMEPLAY", "Ban a player from the server", "You are banned from the server", true, true, true, true, &modlv1.PunishmentDurations{
+		mk(3, "Ban", "GAMEPLAY", "Ban a player from the server", "You are banned from OrbitalSMP", true, true, true, true, &modlv1.PunishmentDurations{
 			Low:     lvl(dur(1, "DAYS", "TEMPORARY"), dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY")),
 			Regular: lvl(dur(7, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY")),
-			Severe:  lvl(dur(30, "DAYS", "TEMPORARY"), dur(0, "PERMANENT", "PERMANENT"), dur(0, "PERMANENT", "PERMANENT")),
+			Severe:  lvl(dur(30, "DAYS", "TEMPORARY"), perm, perm),
 		}, &modlv1.PunishmentPoints{Low: 5, Regular: 10, Severe: 20}),
-		mk(4, "Blacklist", "GAMEPLAY", "Permanently blacklist a player and alts", "You are blacklisted from the server", false, false, true, true, nil, nil),
+		mk(4, "Blacklist", "GAMEPLAY", "Permanently blacklist a player and all associated alt accounts", "You are permanently blacklisted from OrbitalSMP", false, false, true, true, nil, nil),
+		securityBan,
+
+		// Social / Chat punishment types (6..11)
+		mk(6, "Chat Abuse", "SOCIAL", "Spam, flooding, cap abuse, or disruptive chat behavior", "You were muted for Chat Abuse (spam/flooding)", true, true, true, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(30, "MINUTES", "TEMPORARY"), dur(2, "HOURS", "TEMPORARY"), dur(6, "HOURS", "TEMPORARY")),
+			Regular: lvl(dur(6, "HOURS", "TEMPORARY"), dur(1, "DAYS", "TEMPORARY"), dur(3, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY")),
+		}, &modlv1.PunishmentPoints{Low: 1, Regular: 3, Severe: 6}),
+		mk(7, "Anti Social", "SOCIAL", "Harassment, hate speech, slurs, toxicity, or bullying", "You were punished for Anti-Social behavior (toxicity/harassment)", true, true, true, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(6, "HOURS", "TEMPORARY"), dur(1, "DAYS", "TEMPORARY"), dur(3, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), perm),
+		}, &modlv1.PunishmentPoints{Low: 3, Regular: 6, Severe: 12}),
+		mk(8, "Targeting", "SOCIAL", "Targeted harassment, doxxing threats, or witch-hunting", "You were punished for Targeting / Harassment", true, true, true, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(1, "DAYS", "TEMPORARY"), dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(30, "DAYS", "TEMPORARY"), perm, perm),
+		}, &modlv1.PunishmentPoints{Low: 4, Regular: 8, Severe: 15}),
+		mk(9, "Bad Content", "SOCIAL", "NSFW content, advertising server IPs, or scam/phishing links", "You were punished for sharing inappropriate content or advertising", true, true, true, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(6, "HOURS", "TEMPORARY"), dur(1, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(3, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), perm),
+		}, &modlv1.PunishmentPoints{Low: 3, Regular: 6, Severe: 12}),
+		badUsername,
+		badSkin,
+
+		// Gameplay punishment types (12..17)
+		mk(12, "Team Abuse", "GAMEPLAY", "Inside-griefing teammates, cross-teaming abuse, or team rule violations", "You were banned for Team Abuse", true, true, false, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(1, "DAYS", "TEMPORARY"), dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(3, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(7, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), perm),
+		}, &modlv1.PunishmentPoints{Low: 3, Regular: 6, Severe: 12}),
+		mk(13, "Game Abuse", "GAMEPLAY", "Bug abuse, glitching, lag machines, or spawn-trapping exploits", "You were banned for Game Abuse / Exploiting", true, true, true, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(1, "DAYS", "TEMPORARY"), dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY"), perm),
+		}, &modlv1.PunishmentPoints{Low: 5, Regular: 10, Severe: 18}),
+		mk(14, "Cheating", "GAMEPLAY", "Hacked clients, KillAura, Fly, X-Ray, ESP, macros, or unfair modifications", "You were banned for Cheating / Unfair Advantage", true, true, true, true, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(7, "DAYS", "TEMPORARY"), dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY")),
+			Severe:  lvl(dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY"), perm),
+		}, &modlv1.PunishmentPoints{Low: 8, Regular: 15, Severe: 25}),
+		mk(15, "Game Trading", "GAMEPLAY", "IRL trading (RMT), real-money scamming, or payment chargebacks", "You were banned for IRL Trading / Illegal Game Trading", true, true, true, true, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(7, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), perm),
+			Regular: lvl(dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY"), perm),
+			Severe:  lvl(perm, perm, perm),
+		}, &modlv1.PunishmentPoints{Low: 10, Regular: 18, Severe: 30}),
+		mk(16, "Account Abuse", "GAMEPLAY", "Ban evasion, alt farming, or account sharing abuse", "You were banned for Account Abuse / Ban Evasion", true, true, true, false, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(7, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY")),
+			Regular: lvl(dur(30, "DAYS", "TEMPORARY"), dur(90, "DAYS", "TEMPORARY"), perm),
+			Severe:  lvl(perm, perm, perm),
+		}, &modlv1.PunishmentPoints{Low: 8, Regular: 15, Severe: 25}),
+		mk(17, "Systems Abuse", "GAMEPLAY", "Item duplication, economy exploits, server crashing, or DDoS threats", "You were banned for Systems Abuse / Severe Exploiting", true, true, true, true, &modlv1.PunishmentDurations{
+			Low:     lvl(dur(14, "DAYS", "TEMPORARY"), dur(30, "DAYS", "TEMPORARY"), perm),
+			Regular: lvl(dur(30, "DAYS", "TEMPORARY"), perm, perm),
+			Severe:  lvl(perm, perm, perm),
+		}, &modlv1.PunishmentPoints{Low: 12, Regular: 20, Severe: 35}),
 	}
 }
 

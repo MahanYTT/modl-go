@@ -543,7 +543,7 @@ func (h *Handler) storageGetQuota(w http.ResponseWriter, r *http.Request) {
 		UsedFormatted:      q.UsedFormatted,
 		MaxFormatted:       q.MaxFormatted,
 		ByType:             q.ByType,
-		IsPremium:          q.IsPremium,
+		IsPremium:          true,
 		StorageOverageRate: q.StorageOverageRate,
 		AiQuota: &modlv1.AiQuotaInfo{
 			ByService: map[string]int64{"other": 0},
