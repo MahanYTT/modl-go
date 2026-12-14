@@ -367,13 +367,21 @@ func (s *Service) loadPunishmentTypeMaps(ctx context.Context, serverID string) (
 		return byOrd, byName
 	}
 
-	var parsed []struct {
+	type ptItem struct {
 		ID      *int   `json:"id"`
 		Ordinal *int   `json:"ordinal"`
 		Name    string `json:"name"`
 	}
+	var parsed []ptItem
 	if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
-		return byOrd, byName
+		var wrapped struct {
+			PunishmentTypes []ptItem `json:"punishmentTypes"`
+		}
+		if err2 := json.Unmarshal([]byte(dataJSON), &wrapped); err2 == nil && len(wrapped.PunishmentTypes) > 0 {
+			parsed = wrapped.PunishmentTypes
+		} else {
+			return byOrd, byName
+		}
 	}
 
 	byOrd = make(map[int]string, len(parsed))
@@ -446,7 +454,8 @@ func (s *Service) GetPunishmentAnalytics(ctx context.Context, srv *models.Server
 			return nil, err
 		}
 		var data struct {
-			TypeOrdinal *int `json:"typeOrdinal"`
+			TypeOrdinal     *int `json:"typeOrdinal"`
+			MetaTypeOrdinal *int `json:"_typeOrdinal"`
 		}
 		if strings.TrimSpace(dataJSON) != "" && dataJSON != "{}" {
 			_ = json.Unmarshal([]byte(dataJSON), &data)
@@ -455,6 +464,8 @@ func (s *Service) GetPunishmentAnalytics(ctx context.Context, srv *models.Server
 		ord := -1
 		if data.TypeOrdinal != nil {
 			ord = *data.TypeOrdinal
+		} else if data.MetaTypeOrdinal != nil {
+			ord = *data.MetaTypeOrdinal
 		} else if n, err := strconv.Atoi(strings.TrimSpace(typeID)); err == nil {
 			ord = n
 		} else if n, err := strconv.Atoi(strings.TrimSpace(typeRaw)); err == nil {

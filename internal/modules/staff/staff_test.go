@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"modl-go/internal/config"
@@ -57,7 +58,36 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 		sh.RegisterMinecraftV1Routes(r)
 	})
 
-	// Create staff member
+	// 1. Assign Minecraft player to Super Admin using percent-encoded email (owner%40test.local) BEFORE any staff row exists -> must auto-upsert!
+	ownerUUID := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	reqOwner := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/owner%40test.local/minecraft-player",
+		bytes.NewBufferString(`{"minecraft_uuid":"`+ownerUUID+`","minecraft_username":"OwnerMC"}`))
+	reqOwner.Header.Set("Content-Type", "application/json")
+	recOwner := httptest.NewRecorder()
+	r.ServeHTTP(recOwner, reqOwner)
+	if recOwner.Code != http.StatusOK {
+		t.Fatalf("super-admin encoded email assign mc player failed %d: %s", recOwner.Code, recOwner.Body.String())
+	}
+
+	// Also verify assigning via "super-admin" ID param works seamlessly
+	reqSuperID := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/super-admin/minecraft-player",
+		bytes.NewBufferString(`{"minecraft_uuid":"`+ownerUUID+`","minecraft_username":"MahanYTT"}`))
+	reqSuperID.Header.Set("Content-Type", "application/json")
+	recSuperID := httptest.NewRecorder()
+	r.ServeHTTP(recSuperID, reqSuperID)
+	if recSuperID.Code != http.StatusOK {
+		t.Fatalf("super-admin id assign mc player failed %d: %s", recSuperID.Code, recSuperID.Body.String())
+	}
+
+	// Verify GET /v1/panel/staff shows Super Admin with MahanYTT assigned and no duplicate row
+	reqList := httptest.NewRequest(http.MethodGet, "/v1/panel/staff", nil)
+	recList := httptest.NewRecorder()
+	r.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), "MahanYTT") {
+		t.Fatalf("expected MahanYTT in staff list, got %d: %s", recList.Code, recList.Body.String())
+	}
+
+	// Create regular staff member
 	req := httptest.NewRequest(http.MethodPost, "/v1/panel/staff", bytes.NewBufferString(`{"email":"mod@test.local","username":"ModUser","role":"Moderator"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -66,9 +96,9 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 		t.Fatalf("create staff %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Assign Minecraft UUID
+	// Assign Minecraft UUID using percent-encoded email
 	uuid := "123e4567-e89b-12d3-a456-426614174000"
-	req2 := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/mod@test.local/minecraft-player", bytes.NewBufferString(`{"minecraft_uuid":"`+uuid+`","minecraft_username":"ModMC"}`))
+	req2 := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/mod%40test.local/minecraft-player", bytes.NewBufferString(`{"minecraft_uuid":"`+uuid+`","minecraft_username":"ModMC"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
 	r.ServeHTTP(rec2, req2)

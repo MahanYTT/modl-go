@@ -3,8 +3,12 @@ upstream/
 *.db-shm
 *.db-wal
 *.exe
+/modl
+/modl-backend
 /dist/
 panel-dist/
 .env
 data/
 storage/
+web/node_modules/
+web/.vite/

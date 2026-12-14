@@ -28,12 +28,34 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+type ApplyAIPunishmentInput struct {
+	TicketID      string `json:"ticketId"`
+	TypeOrdinal   *int   `json:"typeOrdinal,omitempty"`
+	Severity      string `json:"severity,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	ResolveTicket *bool  `json:"resolveTicket,omitempty"`
+}
+
+type AIApplyFunc func(ctx context.Context, srv *models.Server, staffEmail string, in ApplyAIPunishmentInput) (string, error)
+type AIDismissFunc func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string) error
+
 type Handler struct {
-	db      *sql.DB
-	cfg     *config.Config
-	hub     *realtime.Hub
-	roles   *role.Handler
-	storage *storage.LocalStore
+	db        *sql.DB
+	cfg       *config.Config
+	hub       *realtime.Hub
+	roles     *role.Handler
+	storage   *storage.LocalStore
+	aiApply   AIApplyFunc
+	aiDismiss AIDismissFunc
+}
+
+func (h *Handler) SetAIActionExecutor(applyFn AIApplyFunc, dismissFn AIDismissFunc) {
+	h.aiApply = applyFn
+	h.aiDismiss = dismissFn
+}
+
+func (h *Handler) EnsureDefaultPunishmentTypes(ctx context.Context, serverID string) {
+	_ = h.loadPunishmentTypes(ctx, serverID)
 }
 
 func NewHandler(db *sql.DB, cfg *config.Config, hub *realtime.Hub, roles *role.Handler, store *storage.LocalStore) *Handler {
@@ -77,6 +99,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			}))
 			r.Get("/ai-moderation", h.getAIModeration)
 			r.Patch("/ai-moderation", h.patchAIModeration)
+			r.Get("/ai-punishment-types", h.getAIPunishmentTypes)
 			r.Get("/ai-credentials", h.getAICredentials)
 			r.Patch("/ai-credentials", h.patchAICredentials)
 			r.Post("/ai-credentials/test", h.testAICredentials)
@@ -94,6 +117,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Patch("/{ordinal}", h.updatePunishmentType)
 			r.Post("/", h.createPunishmentType)
 			r.Post("/reset", h.resetPunishmentTypes)
+			r.Post("/reorder", h.reorderPunishmentTypes)
 			r.Delete("/{ordinal}", h.deletePunishmentType)
 		})
 
@@ -355,7 +379,64 @@ func (h *Handler) patchAIModeration(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteProto(w, r, http.StatusOK, aiSet)
 }
 
+func (h *Handler) getAIPunishmentTypes(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	types := h.loadPunishmentTypes(r.Context(), srv.ID)
+	aiSet := &modlv1.AIModerationSettings{AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
+	_, _, _ = h.loadSetting(r.Context(), srv.ID, "aiModeration", aiSet)
+
+	out := make([]map[string]any, 0, len(types))
+	for _, pt := range types {
+		ord := int32(0)
+		if pt.Ordinal != nil {
+			ord = *pt.Ordinal
+		}
+		key := strconv.Itoa(int(ord))
+		cfg := aiSet.AiPunishmentConfigs[key]
+		enabled := false
+		aiDesc := pt.StaffDescription
+		if cfg != nil {
+			enabled = cfg.Enabled
+			if strings.TrimSpace(cfg.AiDescription) != "" {
+				aiDesc = cfg.AiDescription
+			}
+		}
+		out = append(out, map[string]any{
+			"id":               ord,
+			"ordinal":          ord,
+			"name":             pt.Name,
+			"category":         pt.Category,
+			"staffDescription": pt.StaffDescription,
+			"aiDescription":    aiDesc,
+			"enabled":          enabled,
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"types": out})
+}
+
 func (h *Handler) applyAIPunishment(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
+	ticketID := chi.URLParam(r, "ticketId")
+	var in ApplyAIPunishmentInput
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	in.TicketID = ticketID
+
+	if h.aiApply != nil {
+		msg, err := h.aiApply(r.Context(), srv, email, in)
+		if err != nil {
+			httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+		if msg == "" {
+			msg = "AI recommended punishment applied and ticket resolved"
+		}
+		httpx.WriteProto(w, r, http.StatusOK, &modlv1.AISuggestionActionResponse{
+			Success: true,
+			Message: msg,
+		})
+		return
+	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.AISuggestionActionResponse{
 		Success: true,
 		Message: "AI suggestion applied",
@@ -364,11 +445,29 @@ func (h *Handler) applyAIPunishment(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) dismissAISuggestion(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
 	ticketID := chi.URLParam(r, "ticketId")
-	_, _ = h.db.ExecContext(r.Context(), `UPDATE tickets SET ai_analysis_json = NULL, updated_at = ? WHERE server_id = ? AND id = ?`, httpx.NowMs(), srv.ID, ticketID)
+	var req struct {
+		ResolveTicket bool   `json:"resolveTicket"`
+		Reason        string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if h.aiDismiss != nil {
+		if err := h.aiDismiss(r.Context(), srv, email, ticketID, req.ResolveTicket, req.Reason); err != nil {
+			httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else {
+		_, _ = h.db.ExecContext(r.Context(), `UPDATE tickets SET ai_analysis_json = NULL, updated_at = ? WHERE server_id = ? AND id = ?`, httpx.NowMs(), srv.ID, ticketID)
+	}
+	msg := "AI suggestion dismissed"
+	if req.ResolveTicket {
+		msg = "AI suggestion dismissed and report resolved"
+	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.AISuggestionActionResponse{
 		Success: true,
-		Message: "AI suggestion dismissed",
+		Message: msg,
 	})
 }
 
@@ -805,6 +904,78 @@ func (h *Handler) resetPunishmentTypes(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelPunishmentTypesResponse{PunishmentTypes: defs})
 }
 
+func (h *Handler) reorderPunishmentTypes(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	var req struct {
+		Category string  `json:"category"` // "Social" or "Gameplay"
+		Ordinals []int32 `json:"ordinals"` // Existing ordinals in desired new slot order
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Ordinals) == 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "category and ordinals are required")
+		return
+	}
+	cat := strings.TrimSpace(req.Category)
+	if cat != "Social" && cat != "Gameplay" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Only 'Social' or 'Gameplay' categories can be reordered")
+		return
+	}
+
+	types := h.loadPunishmentTypes(r.Context(), srv.ID)
+	byOrd := make(map[int32]*modlv1.PunishmentType, len(types))
+	var catOldOrds []int32
+	for _, pt := range types {
+		if pt.Ordinal == nil {
+			continue
+		}
+		byOrd[*pt.Ordinal] = pt
+		if pt.Category == cat && *pt.Ordinal >= 6 {
+			catOldOrds = append(catOldOrds, *pt.Ordinal)
+		}
+	}
+	if len(req.Ordinals) != len(catOldOrds) {
+		httpx.WriteError(w, r, http.StatusBadRequest, "ordinals list must include all custom types in category")
+		return
+	}
+	// Sort target slot ordinals ascending (e.g. 6..11 for Social, 12..17 for Gameplay)
+	for i := 0; i < len(catOldOrds); i++ {
+		for j := i + 1; j < len(catOldOrds); j++ {
+			if catOldOrds[j] < catOldOrds[i] {
+				catOldOrds[i], catOldOrds[j] = catOldOrds[j], catOldOrds[i]
+			}
+		}
+	}
+	cloned := make(map[int32]*modlv1.PunishmentType, len(req.Ordinals))
+	for idx, oldOrd := range req.Ordinals {
+		src, ok := byOrd[oldOrd]
+		if !ok || src.Category != cat || oldOrd < 6 {
+			httpx.WriteError(w, r, http.StatusBadRequest, "invalid ordinal in reorder request")
+			return
+		}
+		cp := proto.Clone(src).(*modlv1.PunishmentType)
+		newOrd := catOldOrds[idx]
+		cp.Id = &newOrd
+		cp.Ordinal = &newOrd
+		cloned[newOrd] = cp
+	}
+
+	rebuilt := make([]*modlv1.PunishmentType, 0, len(types))
+	for _, pt := range types {
+		if pt.Ordinal != nil && pt.Category == cat && *pt.Ordinal >= 6 {
+			if repl, ok := cloned[*pt.Ordinal]; ok {
+				rebuilt = append(rebuilt, repl)
+				continue
+			}
+		}
+		rebuilt = append(rebuilt, pt)
+	}
+
+	h.savePunishmentTypes(r.Context(), srv.ID, rebuilt)
+	if h.hub != nil {
+		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
+	}
+	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelPunishmentTypesResponse{PunishmentTypes: rebuilt})
+}
+
 func (h *Handler) deletePunishmentType(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	ord, err := strconv.Atoi(chi.URLParam(r, "ordinal"))
@@ -1088,23 +1259,25 @@ func (h *Handler) getAICredentials(w http.ResponseWriter, r *http.Request) {
 	client := ai.NewClient(h.cfg, h.db)
 	creds, source := client.ResolveCredentials(r.Context(), srv.ID)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"configured": strings.TrimSpace(creds.APIKey) != "",
-		"provider":   creds.Provider,
-		"baseUrl":    creds.BaseURL,
-		"model":      creds.Model,
-		"maskedKey":  ai.MaskAPIKey(creds.APIKey),
-		"source":     source,
+		"configured":   strings.TrimSpace(creds.APIKey) != "",
+		"provider":     creds.Provider,
+		"baseUrl":      creds.BaseURL,
+		"model":        creds.Model,
+		"systemPrompt": creds.SystemPrompt,
+		"maskedKey":    ai.MaskAPIKey(creds.APIKey),
+		"source":       source,
 	})
 }
 
 func (h *Handler) patchAICredentials(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	var req struct {
-		Provider *string `json:"provider"`
-		APIKey   *string `json:"apiKey"`
-		BaseURL  *string `json:"baseUrl"`
-		Model    *string `json:"model"`
-		ClearKey bool    `json:"clearKey"`
+		Provider     *string `json:"provider"`
+		APIKey       *string `json:"apiKey"`
+		BaseURL      *string `json:"baseUrl"`
+		Model        *string `json:"model"`
+		SystemPrompt *string `json:"systemPrompt"`
+		ClearKey     bool    `json:"clearKey"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "invalid json: "+err.Error())
@@ -1130,6 +1303,9 @@ func (h *Handler) patchAICredentials(w http.ResponseWriter, r *http.Request) {
 	if req.Model != nil {
 		stored.Model = strings.TrimSpace(*req.Model)
 	}
+	if req.SystemPrompt != nil {
+		stored.SystemPrompt = strings.TrimSpace(*req.SystemPrompt)
+	}
 	if req.ClearKey {
 		stored.APIKey = ""
 	} else if req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "" {
@@ -1151,12 +1327,13 @@ func (h *Handler) patchAICredentials(w http.ResponseWriter, r *http.Request) {
 
 	resolved, source := client.ResolveCredentials(r.Context(), srv.ID)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"configured": strings.TrimSpace(resolved.APIKey) != "",
-		"provider":   resolved.Provider,
-		"baseUrl":    resolved.BaseURL,
-		"model":      resolved.Model,
-		"maskedKey":  ai.MaskAPIKey(resolved.APIKey),
-		"source":     source,
+		"configured":   strings.TrimSpace(resolved.APIKey) != "",
+		"provider":     resolved.Provider,
+		"baseUrl":      resolved.BaseURL,
+		"model":        resolved.Model,
+		"systemPrompt": resolved.SystemPrompt,
+		"maskedKey":    ai.MaskAPIKey(resolved.APIKey),
+		"source":       source,
 	})
 }
 
@@ -1165,10 +1342,11 @@ func (h *Handler) testAICredentials(w http.ResponseWriter, r *http.Request) {
 	client := ai.NewClient(h.cfg, h.db)
 	creds, _ := client.ResolveCredentials(r.Context(), srv.ID)
 	var req struct {
-		Provider *string `json:"provider"`
-		APIKey   *string `json:"apiKey"`
-		BaseURL  *string `json:"baseUrl"`
-		Model    *string `json:"model"`
+		Provider     *string `json:"provider"`
+		APIKey       *string `json:"apiKey"`
+		BaseURL      *string `json:"baseUrl"`
+		Model        *string `json:"model"`
+		SystemPrompt *string `json:"systemPrompt"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.Provider != nil && strings.TrimSpace(*req.Provider) != "" {
@@ -1184,11 +1362,19 @@ func (h *Handler) testAICredentials(w http.ResponseWriter, r *http.Request) {
 		creds.Model = strings.TrimSpace(*req.Model)
 	}
 
+	t0 := time.Now()
 	reply, err := client.GenerateWithCredentials(r.Context(), creds, "Reply with OK.", "Connection check.")
+	latencyMs := time.Since(t0).Milliseconds()
 	if err != nil {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error(), "latencyMs": latencyMs})
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "reply": strings.TrimSpace(reply)})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"reply":     strings.TrimSpace(reply),
+		"latencyMs": latencyMs,
+		"provider":  creds.Provider,
+		"model":     creds.Model,
+	})
 }
 

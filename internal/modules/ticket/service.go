@@ -1410,7 +1410,7 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 		s.InvalidateTickets(srv.ID, saved.ID)
 	}
 
-	if !forceUnfinished && cat == CategoryChat && len(chatMsgs) > 0 && s.aiClient != nil && s.aiClient.EnabledForServer(ctx, srv.ID) {
+	if !forceUnfinished && (cat == CategoryChat || cat == CategoryPlayer) {
 		go s.analyzeChatReportAsync(srv.ID, saved.ID)
 	}
 	return saved, nil
@@ -1438,47 +1438,9 @@ func parseChatLogLine(line string, fallbackMs int64) ChatMessage {
 func (s *Service) analyzeChatReportAsync(serverID, ticketID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-
-	t, err := s.store.FindByID(ctx, serverID, ticketID)
-	if err != nil || t.Type != CategoryChat || len(t.ChatMessages) == 0 {
-		return
-	}
-	aiSettings := &modlv1.AIModerationSettings{}
-	if !s.store.LoadSettingProto(ctx, serverID, "aiModeration", aiSettings) || !aiSettings.EnableAiReview {
-		return
-	}
-	var lines []string
-	for _, cm := range t.ChatMessages {
-		if cm.Sender != "" {
-			lines = append(lines, fmt.Sprintf("%s: %s", cm.Sender, cm.Content))
-		} else {
-			lines = append(lines, cm.Content)
-		}
-	}
-	systemPrompt := "You are a Minecraft chat moderation assistant. Analyze the reported chat log and summarize whether a rule violation occurred in JSON: {\"analysis\":\"...\",\"confidence\":0.0}."
-	userPrompt := fmt.Sprintf("Reported player: %s\nChat logs:\n%s", nonEmpty(t.ReportedPlayer, t.ReportedPlayerUUID), strings.Join(lines, "\n"))
-	raw, err := s.aiClient.GenerateForServer(ctx, serverID, systemPrompt, userPrompt)
-	if err != nil {
+	if _, err := s.RunTicketAIAnalysis(ctx, serverID, ticketID, false); err != nil {
 		log.Printf("ai analysis failed for ticket %s: %v", ticketID, err)
-		return
 	}
-	res := &AIAnalysisResult{
-		Analysis:     raw,
-		AnalyzedAtMs: httpx.NowMs(),
-		RawResponse:  raw,
-	}
-	var parsed struct {
-		Analysis   string   `json:"analysis"`
-		Confidence *float64 `json:"confidence"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed); err == nil && parsed.Analysis != "" {
-		res.Analysis = parsed.Analysis
-		res.Confidence = parsed.Confidence
-	}
-	t.AIAnalysis = res
-	t.UpdatedAtMs = httpx.NowMs()
-	_ = s.store.SaveTicket(ctx, t)
-	s.InvalidateTickets(serverID, ticketID)
 }
 
 func (s *Service) ClaimTicket(ctx context.Context, srv *models.Server, ticketID, playerUUID, playerName string) (*Ticket, error) {

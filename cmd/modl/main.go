@@ -14,8 +14,10 @@ import (
 	"modl-go/internal/ai"
 	"modl-go/internal/config"
 	"modl-go/internal/db"
+	"fmt"
 	"modl-go/internal/email"
 	"modl-go/internal/httpx"
+	"modl-go/internal/models"
 	"modl-go/internal/modules/analytics"
 	"modl-go/internal/modules/appeal"
 	"modl-go/internal/modules/audit"
@@ -71,6 +73,95 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 	ticketH := ticket.NewHandler(database, cfg, mailer, hub, roleH, aiClient)
 	appealH := appeal.NewHandler(database, cfg, mailer, hub, roleH, ticketH)
 
+	settingsH.SetAIActionExecutor(
+		func(ctx context.Context, srv *models.Server, staffEmail string, in settings.ApplyAIPunishmentInput) (string, error) {
+			t, err := ticketH.Store().FindByID(ctx, srv.ID, in.TicketID)
+			if err != nil {
+				return "", fmt.Errorf("ticket not found")
+			}
+			targetUUID := strings.TrimSpace(t.ReportedPlayerUUID)
+			if targetUUID == "" && strings.TrimSpace(t.ReportedPlayer) != "" {
+				if pl, _ := playerH.Service().Store().FindBestByUsername(ctx, srv.ID, t.ReportedPlayer); pl != nil {
+					targetUUID = pl.MinecraftUUID
+				}
+			}
+			if targetUUID == "" {
+				return "", fmt.Errorf("ticket has no reported player UUID")
+			}
+			ord := -1
+			if in.TypeOrdinal != nil {
+				ord = *in.TypeOrdinal
+			} else if t.AIAnalysis != nil && t.AIAnalysis.SuggestedAction != nil {
+				ord = int(t.AIAnalysis.SuggestedAction.PunishmentTypeID)
+			}
+			if ord < 0 {
+				return "", fmt.Errorf("no recommended punishment ordinal available")
+			}
+			if code, msg := playerH.Service().ValidatePunishmentPermission(ctx, srv, staffEmail, ord); code != 200 {
+				return "", fmt.Errorf("%s", msg)
+			}
+			sev := strings.TrimSpace(in.Severity)
+			if sev == "" && t.AIAnalysis != nil {
+				if t.AIAnalysis.SuggestedAction != nil && t.AIAnalysis.SuggestedAction.Severity != "" {
+					sev = t.AIAnalysis.SuggestedAction.Severity
+				} else {
+					sev = t.AIAnalysis.Severity
+				}
+			}
+			if sev == "" {
+				sev = "regular"
+			}
+			reason := strings.TrimSpace(in.Reason)
+			if reason == "" && t.AIAnalysis != nil && t.AIAnalysis.RecommendedReason != "" {
+				reason = t.AIAnalysis.RecommendedReason
+			}
+			if reason == "" {
+				reason = fmt.Sprintf("Rule violation confirmed via Ticket #%s", t.ID)
+			}
+			issuerName := staffEmail
+			issuerID := ""
+			_ = database.QueryRowContext(ctx, `SELECT id, COALESCE(NULLIF(username,''), email) FROM staff WHERE server_id = ? AND LOWER(email) = LOWER(?) LIMIT 1`, srv.ID, staffEmail).Scan(&issuerID, &issuerName)
+			pun, statusCode, msg := playerH.Service().CreatePunishment(ctx, srv, targetUUID, player.CreatePunishmentInput{
+				IssuerName:        issuerName,
+				IssuerID:          issuerID,
+				TypeOrdinal:       ord,
+				Severity:          sev,
+				Reason:            reason,
+				AttachedTicketIds: []string{t.ID},
+				Data:              map[string]any{"aiGenerated": true},
+			}, false)
+			if statusCode != 200 {
+				return "", fmt.Errorf("%s", msg)
+			}
+			if t.AIAnalysis != nil {
+				t.AIAnalysis.Dismissed = false
+				_ = ticketH.Store().SaveTicket(ctx, t)
+			}
+			resolve := in.ResolveTicket == nil || *in.ResolveTicket
+			if resolve {
+				_, _ = ticketH.Service().ResolveReport(ctx, srv, t.ID, issuerName, reason, pun)
+			}
+			return "Recommended punishment issued and report resolved", nil
+		},
+		func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string) error {
+			t, err := ticketH.Store().FindByID(ctx, srv.ID, ticketID)
+			if err != nil {
+				return fmt.Errorf("ticket not found")
+			}
+			if t.AIAnalysis != nil {
+				t.AIAnalysis.Dismissed = true
+				t.UpdatedAtMs = httpx.NowMs()
+				_ = ticketH.Store().SaveTicket(ctx, t)
+			}
+			if resolveTicket {
+				_, err = ticketH.Service().DismissReport(ctx, srv, ticketID, staffEmail, reason)
+				return err
+			}
+			ticketH.Service().InvalidateTickets(srv.ID, ticketID)
+			return nil
+		},
+	)
+
 	kbSvc := knowledgebase.NewService(database)
 	kbH := knowledgebase.NewHandler(kbSvc, hub)
 	hpSvc := homepage.NewService(database, kbSvc)
@@ -91,6 +182,7 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 		log.Printf("bootstrap warning: %v", err)
 	} else if bootSrv != nil {
 		_, _ = roleH.EnsureDefaultRoles(ctx, bootSrv.ID)
+		settingsH.EnsureDefaultPunishmentTypes(ctx, bootSrv.ID)
 	}
 
 	apiRouter := buildAPIRouter(

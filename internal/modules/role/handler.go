@@ -69,6 +69,12 @@ var basePermissions = []models.Permission{
 	{ID: "ticket.delete.all", Name: "Delete Tickets", Description: "Delete tickets from the system", Category: "ticket"},
 }
 
+var defaultPunishmentTypePermNames = []string{
+	"Kick", "Manual Mute", "Manual Ban", "Security Ban", "Linked Ban", "Blacklist",
+	"Chat Abuse", "Anti Social", "Targeting", "Bad Content", "Bad Username", "Bad Skin",
+	"Team Abuse", "Game Abuse", "Cheating", "Game Trading", "Account Abuse", "Systems Abuse",
+}
+
 var permissionCategories = map[string]string{
 	"punishment": "Punishment Permissions",
 	"ticket":     "Ticket Permissions",
@@ -181,7 +187,7 @@ func (h *Handler) HasAnyWithPrefix(ctx context.Context, srv *models.Server, role
 		return true
 	}
 	for _, p := range role.Permissions {
-		if strings.HasPrefix(p, prefix) {
+		if strings.HasPrefix(p, prefix) || p == "punishment.apply" || p == "*" {
 			return true
 		}
 	}
@@ -218,7 +224,6 @@ func roleGrants(role *models.StaffRole, perm string) bool {
 		if p == perm || p == "*" {
 			return true
 		}
-		// Parent permission grants sub-permissions (e.g. "admin.settings.view" grants "admin.settings.view.*")
 		if strings.HasPrefix(perm, p+".") {
 			return true
 		}
@@ -236,7 +241,7 @@ func isSuperAdminOnlyPerm(id string) bool {
 }
 
 func (h *Handler) allPermissionIDs(ctx context.Context, serverID string) []string {
-	out := make([]string, 0, len(basePermissions))
+	out := make([]string, 0, len(basePermissions)+20)
 	for _, p := range basePermissions {
 		out = append(out, p.ID)
 	}
@@ -247,42 +252,51 @@ func (h *Handler) allPermissionIDs(ctx context.Context, serverID string) []strin
 }
 
 func (h *Handler) punishmentPermissions(ctx context.Context, serverID string) []models.Permission {
+	names := make([]string, 0, 18)
 	var dataJSON string
-	err := h.db.QueryRowContext(ctx, `SELECT data_json FROM settings WHERE server_id = ? AND type IN ('punishmentTypes', 'punishment_types') ORDER BY CASE WHEN type = 'punishmentTypes' THEN 0 ELSE 1 END LIMIT 1`, serverID).Scan(&dataJSON)
-	if err != nil || dataJSON == "" {
-		return nil
-	}
-	type ptItem struct {
-		Name string `json:"name"`
-	}
-	var items []ptItem
-	var raw struct {
-		PunishmentTypes []ptItem `json:"punishmentTypes"`
-		Types           []ptItem `json:"types"`
-	}
-	if json.Unmarshal([]byte(dataJSON), &raw) == nil {
-		if len(raw.PunishmentTypes) > 0 {
-			items = raw.PunishmentTypes
-		} else if len(raw.Types) > 0 {
-			items = raw.Types
+	err := h.db.QueryRowContext(ctx,
+		`SELECT data_json FROM settings WHERE server_id = ? AND type IN ('punishmentTypes', 'punishment_types') ORDER BY updated_at DESC LIMIT 1`,
+		serverID,
+	).Scan(&dataJSON)
+	if err == nil && strings.TrimSpace(dataJSON) != "" {
+		var raw struct {
+			PunishmentTypes []struct {
+				Name string `json:"name"`
+			} `json:"punishmentTypes"`
+			Types []struct {
+				Name string `json:"name"`
+			} `json:"types"`
+		}
+		if json.Unmarshal([]byte(dataJSON), &raw) == nil {
+			for _, t := range raw.PunishmentTypes {
+				if strings.TrimSpace(t.Name) != "" {
+					names = append(names, strings.TrimSpace(t.Name))
+				}
+			}
+			if len(names) == 0 {
+				for _, t := range raw.Types {
+					if strings.TrimSpace(t.Name) != "" {
+						names = append(names, strings.TrimSpace(t.Name))
+					}
+				}
+			}
 		}
 	}
-	if len(items) == 0 {
-		_ = json.Unmarshal([]byte(dataJSON), &items)
+	if len(names) == 0 {
+		names = defaultPunishmentTypePermNames
 	}
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]models.Permission, 0, len(items))
-	for _, t := range items {
-		if t.Name == "" {
+	seen := make(map[string]bool, len(names))
+	out := make([]models.Permission, 0, len(names))
+	for _, name := range names {
+		id := "punishment.apply." + strings.ReplaceAll(strings.ToLower(name), " ", "-")
+		if seen[id] {
 			continue
 		}
-		id := "punishment.apply." + strings.ReplaceAll(strings.ToLower(t.Name), " ", "-")
+		seen[id] = true
 		out = append(out, models.Permission{
 			ID:          id,
-			Name:        "Apply " + t.Name,
-			Description: "Permission to apply " + t.Name + " punishments",
+			Name:        "Apply " + name,
+			Description: "Permission to apply " + name + " punishments",
 			Category:    "punishment",
 		})
 	}
@@ -301,7 +315,7 @@ func (h *Handler) EnsureDefaultRoles(ctx context.Context, serverID string) ([]mo
 			ServerID:    serverID,
 			Name:        "Administrator",
 			Description: "Full access to moderation, tickets, and settings",
-			Permissions: []string{"admin.settings.view", "admin.settings.modify", "admin.staff.manage", "admin.audit.view", "punishment.view", "punishment.modify", "ticket.view.all", "ticket.reply.all", "ticket.close.all", "ticket.manage", "appeal.modify", "staff.modactions", "staff.chatlogs", "staff.commandlogs"},
+			Permissions: []string{"admin.settings.view", "admin.settings.modify", "admin.staff.manage", "admin.audit.view", "punishment.view", "punishment.modify", "punishment.apply", "ticket.view.all", "ticket.reply.all", "ticket.close.all", "ticket.manage", "appeal.modify", "staff.modactions", "staff.chatlogs", "staff.commandlogs"},
 			IsDefault:   true,
 			Order:       0,
 			CreatedAt:   now,
@@ -312,7 +326,7 @@ func (h *Handler) EnsureDefaultRoles(ctx context.Context, serverID string) ([]mo
 			ServerID:    serverID,
 			Name:        "Moderator",
 			Description: "Handle player punishments, reports, and tickets",
-			Permissions: []string{"punishment.view", "punishment.modify", "ticket.view.all", "ticket.reply.all", "ticket.close.all", "appeal.modify", "staff.modactions", "staff.chatlogs", "staff.commandlogs"},
+			Permissions: []string{"punishment.view", "punishment.modify", "punishment.apply", "ticket.view.all", "ticket.reply.all", "ticket.close.all", "appeal.modify", "staff.modactions", "staff.chatlogs", "staff.commandlogs"},
 			IsDefault:   true,
 			Order:       1,
 			CreatedAt:   now,

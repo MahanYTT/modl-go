@@ -17,10 +17,11 @@ import (
 const SettingTypeCredentials = "aiCredentials"
 
 type Credentials struct {
-	Provider string `json:"provider"` // "gemini" or "openai"
-	APIKey   string `json:"apiKey,omitempty"`
-	BaseURL  string `json:"baseUrl,omitempty"`
-	Model    string `json:"model,omitempty"`
+	Provider     string `json:"provider"` // "gemini" or "openai"
+	APIKey       string `json:"apiKey,omitempty"`
+	BaseURL      string `json:"baseUrl,omitempty"`
+	Model        string `json:"model,omitempty"`
+	SystemPrompt string `json:"systemPrompt,omitempty"`
 }
 
 type Client struct {
@@ -118,6 +119,13 @@ func (c *Client) Generate(ctx context.Context, systemPrompt, userPrompt string) 
 
 func (c *Client) GenerateForServer(ctx context.Context, serverID, systemPrompt, userPrompt string) (string, error) {
 	creds, _ := c.ResolveCredentials(ctx, serverID)
+	if strings.TrimSpace(creds.SystemPrompt) != "" {
+		if systemPrompt != "" {
+			systemPrompt = strings.TrimSpace(creds.SystemPrompt) + "\n\n" + systemPrompt
+		} else {
+			systemPrompt = strings.TrimSpace(creds.SystemPrompt)
+		}
+	}
 	return c.GenerateWithCredentials(ctx, creds, systemPrompt, userPrompt)
 }
 

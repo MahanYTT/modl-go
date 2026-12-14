@@ -259,7 +259,11 @@ func (h *Handler) registerWeb(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusConflict, "Failed to register server")
 		return
 	}
-	if !autoVerify {
+	if autoVerify && h.sessions != nil {
+		if sess, sErr := h.sessions.CreateSession(r.Context(), srv.ID, srv.AdminEmail, httpx.GetClientIP(r), r.UserAgent()); sErr == nil {
+			http.SetCookie(w, httpx.CreateSessionCookie(h.cfg, sess.ID))
+		}
+	} else if !autoVerify {
 		verifyURL := fmt.Sprintf("https://%s/verify?token=%s", h.cfg.ModlDomain, srv.EmailVerificationToken)
 		_ = h.mailer.Send(srv.AdminEmail, "Verify your modl server registration",
 			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", srv.ServerName, verifyURL, verifyURL))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 
 	modlv1 "modl-go/gen/modl/v1"
@@ -56,6 +57,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			Modify: "ticket.reply.all",
 		}))
 		r.Get("/", h.getPanelTickets)
+		r.Get("/triage", h.getPanelTicketsTriage)
 		r.Get("/counts", h.getPanelTicketCounts)
 		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
 			Rule:   models.RuleRequirePermission,
@@ -72,6 +74,10 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		r.Post("/{id}/tags", h.addPanelTag)
 		r.Delete("/{id}/tags/{tag}", h.removePanelTag)
 		r.Post("/{id}/quick-response", h.processQuickResponse)
+		r.Post("/{id}/ai-analyze", h.triggerPanelAIAnalysis)
+		r.Post("/{id}/resolve-report", h.resolvePanelReport)
+		r.Post("/{id}/dismiss-report", h.dismissPanelReport)
+		r.Patch("/{id}/triage", h.patchPanelTicketTriage)
 	})
 
 	r.Route("/ticket-subscriptions", func(r chi.Router) {
@@ -364,6 +370,9 @@ func (h *Handler) removePanelTag(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
 	tag := chi.URLParam(r, "tag")
+	if u, err := url.PathUnescape(tag); err == nil {
+		tag = u
+	}
 	tags, err := h.service.RemoveTag(r.Context(), srv, id, tag)
 	if err != nil {
 		writeServiceErr(w, r, err)
@@ -390,6 +399,9 @@ func (h *Handler) getTicketsByPlayer(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getTicketsByTag(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	tag := chi.URLParam(r, "tag")
+	if u, err := url.PathUnescape(tag); err == nil {
+		tag = u
+	}
 	tickets, err := h.store.FindByTag(r.Context(), srv.ID, tag)
 	if err != nil {
 		writeServiceErr(w, r, err)
