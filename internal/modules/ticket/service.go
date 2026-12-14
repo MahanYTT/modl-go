@@ -1410,7 +1410,7 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 		s.InvalidateTickets(srv.ID, saved.ID)
 	}
 
-	if !forceUnfinished && cat == CategoryChat && len(chatMsgs) > 0 && s.aiClient != nil && s.aiClient.Enabled() {
+	if !forceUnfinished && cat == CategoryChat && len(chatMsgs) > 0 && s.aiClient != nil && s.aiClient.EnabledForServer(ctx, srv.ID) {
 		go s.analyzeChatReportAsync(srv.ID, saved.ID)
 	}
 	return saved, nil
@@ -1457,7 +1457,7 @@ func (s *Service) analyzeChatReportAsync(serverID, ticketID string) {
 	}
 	systemPrompt := "You are a Minecraft chat moderation assistant. Analyze the reported chat log and summarize whether a rule violation occurred in JSON: {\"analysis\":\"...\",\"confidence\":0.0}."
 	userPrompt := fmt.Sprintf("Reported player: %s\nChat logs:\n%s", nonEmpty(t.ReportedPlayer, t.ReportedPlayerUUID), strings.Join(lines, "\n"))
-	raw, err := s.aiClient.Generate(ctx, systemPrompt, userPrompt)
+	raw, err := s.aiClient.GenerateForServer(ctx, serverID, systemPrompt, userPrompt)
 	if err != nil {
 		log.Printf("ai analysis failed for ticket %s: %v", ticketID, err)
 		return

@@ -55,7 +55,7 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 	}
 
 	mailer := email.NewSender(cfg)
-	aiClient := ai.NewClient(cfg)
+	aiClient := ai.NewClient(cfg, database)
 
 	roleH := role.NewHandler(database, nil)
 	serverH := server.NewHandler(database, cfg, mailer, roleH)

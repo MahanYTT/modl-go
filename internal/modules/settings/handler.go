@@ -13,6 +13,7 @@ import (
 	"time"
 
 	modlv1 "modl-go/gen/modl/v1"
+	"modl-go/internal/ai"
 	"modl-go/internal/config"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
@@ -76,6 +77,9 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			}))
 			r.Get("/ai-moderation", h.getAIModeration)
 			r.Patch("/ai-moderation", h.patchAIModeration)
+			r.Get("/ai-credentials", h.getAICredentials)
+			r.Patch("/ai-credentials", h.patchAICredentials)
+			r.Post("/ai-credentials/test", h.testAICredentials)
 			r.Post("/ai-dismiss-suggestion/{ticketId}", h.dismissAISuggestion)
 		})
 
@@ -1009,3 +1013,114 @@ func (h *Handler) handleSaveErr(w http.ResponseWriter, r *http.Request, err erro
 	}
 	httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to save settings")
 }
+
+
+func (h *Handler) getAICredentials(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	client := ai.NewClient(h.cfg, h.db)
+	creds, source := client.ResolveCredentials(r.Context(), srv.ID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"configured": strings.TrimSpace(creds.APIKey) != "",
+		"provider":   creds.Provider,
+		"baseUrl":    creds.BaseURL,
+		"model":      creds.Model,
+		"maskedKey":  ai.MaskAPIKey(creds.APIKey),
+		"source":     source,
+	})
+}
+
+func (h *Handler) patchAICredentials(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	var req struct {
+		Provider *string `json:"provider"`
+		APIKey   *string `json:"apiKey"`
+		BaseURL  *string `json:"baseUrl"`
+		Model    *string `json:"model"`
+		ClearKey bool    `json:"clearKey"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	client := ai.NewClient(h.cfg, h.db)
+	stored, _ := client.LoadStoredCredentials(r.Context(), srv.ID)
+
+	if req.Provider != nil {
+		p := strings.ToLower(strings.TrimSpace(*req.Provider))
+		if p != "gemini" && p != "openai" {
+			httpx.WriteError(w, r, http.StatusBadRequest, "provider must be 'gemini' or 'openai'")
+			return
+		}
+		stored.Provider = p
+	}
+	if stored.Provider == "" {
+		stored.Provider = "gemini"
+	}
+	if req.BaseURL != nil {
+		stored.BaseURL = strings.TrimSpace(*req.BaseURL)
+	}
+	if req.Model != nil {
+		stored.Model = strings.TrimSpace(*req.Model)
+	}
+	if req.ClearKey {
+		stored.APIKey = ""
+	} else if req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "" {
+		stored.APIKey = strings.TrimSpace(*req.APIKey)
+	}
+
+	b, _ := json.Marshal(stored)
+	now := httpx.NowMs()
+	_, err := h.db.ExecContext(r.Context(), `
+		INSERT INTO settings (id, server_id, type, data_json, version, updated_at)
+		VALUES (?, ?, ?, ?, 1, ?)
+		ON CONFLICT(server_id, type) DO UPDATE SET data_json=excluded.data_json, version=settings.version+1, updated_at=excluded.updated_at`,
+		httpx.NewID(), srv.ID, ai.SettingTypeCredentials, string(b), now,
+	)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	resolved, source := client.ResolveCredentials(r.Context(), srv.ID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"configured": strings.TrimSpace(resolved.APIKey) != "",
+		"provider":   resolved.Provider,
+		"baseUrl":    resolved.BaseURL,
+		"model":      resolved.Model,
+		"maskedKey":  ai.MaskAPIKey(resolved.APIKey),
+		"source":     source,
+	})
+}
+
+func (h *Handler) testAICredentials(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	client := ai.NewClient(h.cfg, h.db)
+	creds, _ := client.ResolveCredentials(r.Context(), srv.ID)
+	var req struct {
+		Provider *string `json:"provider"`
+		APIKey   *string `json:"apiKey"`
+		BaseURL  *string `json:"baseUrl"`
+		Model    *string `json:"model"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.Provider != nil && strings.TrimSpace(*req.Provider) != "" {
+		creds.Provider = strings.ToLower(strings.TrimSpace(*req.Provider))
+	}
+	if req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "" {
+		creds.APIKey = strings.TrimSpace(*req.APIKey)
+	}
+	if req.BaseURL != nil {
+		creds.BaseURL = strings.TrimSpace(*req.BaseURL)
+	}
+	if req.Model != nil && strings.TrimSpace(*req.Model) != "" {
+		creds.Model = strings.TrimSpace(*req.Model)
+	}
+
+	reply, err := client.GenerateWithCredentials(r.Context(), creds, "Reply with OK.", "Connection check.")
+	if err != nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "reply": strings.TrimSpace(reply)})
+}
+
