@@ -705,7 +705,7 @@ func (h *Handler) panelBulkModifyPunishments(w http.ResponseWriter, r *http.Requ
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
-		reason = "Bulk updated via Modl Workstation"
+		reason = "Bulk updated via Orbital Control"
 	}
 
 	modType := ModManualPardon

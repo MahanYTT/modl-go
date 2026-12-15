@@ -841,11 +841,11 @@ func (h *Handler) bulkTriagePanelTickets(w http.ResponseWriter, r *http.Request)
 				updated++
 			}
 		case "resolve":
-			if _, err := h.service.ResolveReport(r.Context(), srv, id, actor, nonEmpty(req.Reason, "Bulk resolved via Modl Workstation"), ""); err == nil {
+			if _, err := h.service.ResolveReport(r.Context(), srv, id, actor, nonEmpty(req.Reason, "Bulk resolved via Orbital Control"), ""); err == nil {
 				updated++
 			}
 		case "dismiss":
-			if _, err := h.service.DismissReport(r.Context(), srv, id, actor, nonEmpty(req.Reason, "Bulk dismissed via Modl Workstation")); err == nil {
+			if _, err := h.service.DismissReport(r.Context(), srv, id, actor, nonEmpty(req.Reason, "Bulk dismissed via Orbital Control")); err == nil {
 				updated++
 			}
 		case "reopen":

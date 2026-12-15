@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -10,6 +10,7 @@ import {
   Globe,
   KeyRound,
   Lock,
+  Palette,
   Plus,
   RefreshCw,
   Save,
@@ -27,14 +28,33 @@ import {
 import { useWorkstation } from '../../lib/context';
 import { formatTimestamp } from '../../lib/format';
 import type { QuickResponseCategory, TicketLabel } from '../../lib/types';
+import { GlassSelect, GlassSwitch } from '../ui/Controls';
 import { PillButton } from '../ui/PillButton';
 import { GlassPanel, McAvatar, StatusPill } from '../ui/Primitives';
+
+const LABEL_COLOR_PRESETS = [
+  '#6366f1',
+  '#22c55e',
+  '#ef4444',
+  '#f59e0b',
+  '#0ea5e9',
+  '#a855f7',
+  '#ec4899',
+];
+
+const LOCALE_OPTIONS = [
+  { value: 'en', label: 'English (en)' },
+  { value: 'de', label: 'Deutsch (de)' },
+  { value: 'fr', label: 'Français (fr)' },
+  { value: 'es', label: 'Español (es)' },
+];
 
 /* ============================================================================
    1. TICKETS, QUICK RESPONSES & LABELS TAB
    ============================================================================ */
 export function TicketsSettingsTab() {
   const { toast } = useWorkstation();
+  const customColorRef = useRef<HTMLInputElement | null>(null);
 
   const [labels, setLabels] = useState<TicketLabel[]>([]);
   const [labelsVer, setLabelsVer] = useState(0);
@@ -140,16 +160,18 @@ export function TicketsSettingsTab() {
     saveQuickResponses(next);
   };
 
+  const allMacros = categories.flatMap((cat) => cat.actions || []);
+
   return (
     <div className="space-y-5">
       {/* Labels CRUD */}
       <GlassPanel className="p-5 space-y-4">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <Tag className="h-4 w-4 text-indigo-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">Ticket & Triage Labels</h3>
-            <p className="text-xs text-[#6c7486]">
-              Color-coded labels available for 1-click tagging inside /tickets
+            <p className="text-xs text-[#636b7d]">
+              Color-coded labels available for 1-click tagging inside Tickets
             </p>
           </div>
         </div>
@@ -158,47 +180,79 @@ export function TicketsSettingsTab() {
           {labels.map((l) => (
             <div
               key={l.id}
-              className="inline-flex items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 py-1 text-xs"
+              className="inline-flex items-center gap-2 rounded-lg glass-well px-2.5 py-1 text-xs"
             >
               <span
-                className="h-2.5 w-2.5 rounded-full"
+                className="h-2 w-2 rounded-full shrink-0"
                 style={{ backgroundColor: l.color }}
               />
               <span className="font-medium text-white">{l.name}</span>
               <button
                 type="button"
                 onClick={() => saveLabels(labels.filter((x) => x.id !== l.id))}
-                className="text-[#6c7486] hover:text-red-400 cursor-pointer"
+                className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                aria-label={`Remove label ${l.name}`}
               >
                 <Trash2 className="h-3 w-3" />
               </button>
             </div>
           ))}
           {labels.length === 0 && (
-            <span className="text-xs text-[#6c7486]">No labels created yet.</span>
+            <span className="text-xs text-[#636b7d]">No labels created yet.</span>
           )}
         </div>
 
         <form onSubmit={handleAddLabel} className="flex flex-wrap items-center gap-2.5">
-          <input
-            type="color"
-            value={newLabelColor}
-            onChange={(e) => setNewLabelColor(e.target.value)}
-            className="h-9 w-10 rounded-lg bg-transparent cursor-pointer"
-          />
+          {/* Sleek Preset Swatches + Custom Color Trigger (Zero Raw OS Color Box) */}
+          <div className="inline-flex items-center gap-1.5 rounded-xl glass-well px-2.5 h-9">
+            {LABEL_COLOR_PRESETS.map((swatch) => {
+              const selected = newLabelColor.toLowerCase() === swatch.toLowerCase();
+              return (
+                <button
+                  key={swatch}
+                  type="button"
+                  onClick={() => setNewLabelColor(swatch)}
+                  aria-label={`Select color ${swatch}`}
+                  className={`h-4 w-4 rounded-full transition-transform cursor-pointer ${
+                    selected
+                      ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-[#0e1118]'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: swatch }}
+                />
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => customColorRef.current?.click()}
+              title="Custom hex color"
+              className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-md text-[#98a0b3] hover:bg-white/[0.08] hover:text-white cursor-pointer"
+            >
+              <Palette className="h-3 w-3" />
+            </button>
+            <input
+              ref={customColorRef}
+              type="color"
+              value={newLabelColor}
+              onChange={(e) => setNewLabelColor(e.target.value)}
+              className="sr-only"
+              tabIndex={-1}
+            />
+          </div>
+
           <input
             type="text"
             value={newLabelName}
             onChange={(e) => setNewLabelName(e.target.value)}
             placeholder="Label name (e.g. Needs Senior)"
-            className="rounded-xl glass-input px-3 py-2 text-xs"
+            className="h-9 rounded-xl glass-input px-3 text-xs"
           />
           <input
             type="text"
             value={newLabelDesc}
             onChange={(e) => setNewLabelDesc(e.target.value)}
             placeholder="Optional description…"
-            className="flex-1 min-w-[180px] rounded-xl glass-input px-3 py-2 text-xs"
+            className="flex-1 min-w-[180px] h-9 rounded-xl glass-input px-3 text-xs"
           />
           <PillButton
             type="submit"
@@ -213,24 +267,24 @@ export function TicketsSettingsTab() {
 
       {/* Quick Responses Macros */}
       <GlassPanel className="p-5 space-y-4">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <Zap className="h-4 w-4 text-amber-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">
               1-Click Quick Response Macros
             </h3>
-            <p className="text-xs text-[#6c7486]">
+            <p className="text-xs text-[#636b7d]">
               Instant canned replies & auto-close macros shown in the ticket composer bar
             </p>
           </div>
         </div>
 
-        <div className="space-y-2">
-          {categories.flatMap((cat) =>
-            (cat.actions || []).map((act) => (
+        {allMacros.length > 0 && (
+          <div className="divide-y divide-white/[0.055] rounded-xl glass-well overflow-hidden">
+            {allMacros.map((act) => (
               <div
                 key={act.id}
-                className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3 text-xs"
+                className="flex items-start justify-between gap-3 p-3.5 text-xs"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -239,7 +293,7 @@ export function TicketsSettingsTab() {
                       <StatusPill tone="emerald">Auto-Closes Ticket</StatusPill>
                     )}
                   </div>
-                  <p className="mt-1 text-[#a1a8b8] line-clamp-2">{act.message}</p>
+                  <p className="mt-1 text-[#98a0b3] line-clamp-2">{act.message}</p>
                 </div>
                 <button
                   type="button"
@@ -251,41 +305,43 @@ export function TicketsSettingsTab() {
                       })),
                     )
                   }
-                  className="text-[#6c7486] hover:text-red-400 cursor-pointer"
+                  className="text-[#636b7d] hover:text-red-400 cursor-pointer shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
-            )),
-          )}
-        </div>
+            ))}
+          </div>
+        )}
 
         <form onSubmit={handleAddMacro} className="space-y-2.5 pt-1">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <input
               type="text"
               value={newQrTitle}
               onChange={(e) => setNewQrTitle(e.target.value)}
               placeholder="Macro title (e.g. Appeal Accepted)"
-              className="flex-1 min-w-[200px] rounded-xl glass-input px-3 py-2 text-xs"
+              className="flex-1 min-w-[200px] h-9 rounded-xl glass-input px-3.5 text-xs"
             />
-            <label className="inline-flex items-center gap-2 text-xs text-[#a1a8b8] cursor-pointer">
-              <input
-                type="checkbox"
+            <div
+              onClick={() => setNewQrClose((v) => !v)}
+              className="inline-flex items-center gap-2.5 text-xs text-[#d6dbe6] cursor-pointer select-none"
+            >
+              <GlassSwitch
                 checked={newQrClose}
-                onChange={(e) => setNewQrClose(e.target.checked)}
-                className="accent-indigo-500"
+                onChange={setNewQrClose}
+                ariaLabel="Close ticket automatically"
               />
               <span>Close ticket automatically</span>
-            </label>
+            </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex items-end gap-2">
             <textarea
               rows={2}
               value={newQrMsg}
               onChange={(e) => setNewQrMsg(e.target.value)}
               placeholder="Message sent to the player when clicked…"
-              className="flex-1 rounded-xl glass-input px-3 py-2 text-xs"
+              className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs"
             />
             <PillButton
               type="submit"
@@ -311,7 +367,7 @@ export function WebhooksSettingsTab() {
     enabled: false,
     discordWebhookUrl: '',
     discordAdminRoleId: '',
-    botName: 'OrbitalSMP Modl',
+    botName: 'Orbital Control',
     avatarUrl: '',
     notifications: {
       newTickets: true,
@@ -326,11 +382,12 @@ export function WebhooksSettingsTab() {
     apiFetch<any>('/v1/panel/settings/webhooks')
       .then((res) => {
         if (res) {
+          const cleanBot = String(res.botName || '').trim() || 'Orbital Control';
           setWs({
             enabled: Boolean(res.enabled),
             discordWebhookUrl: res.discordWebhookUrl || '',
             discordAdminRoleId: res.discordAdminRoleId || '',
-            botName: res.botName || 'OrbitalSMP Modl',
+            botName: cleanBot,
             avatarUrl: res.avatarUrl || '',
             notifications: {
               newTickets: Boolean(res.notifications?.newTickets ?? true),
@@ -373,53 +430,55 @@ export function WebhooksSettingsTab() {
 
   return (
     <GlassPanel className="p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Webhook className="h-4 w-4 text-indigo-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">
               Discord Staff Notifications Webhook
             </h3>
-            <p className="text-xs text-[#6c7486]">
+            <p className="text-xs text-[#636b7d]">
               Stream real-time embeds for incoming /report tickets, sanctions, and audit events
             </p>
           </div>
         </div>
-        <label className="inline-flex items-center gap-2 text-xs text-white cursor-pointer">
-          <input
-            type="checkbox"
-            checked={ws.enabled}
-            onChange={(e) => setWs({ ...ws, enabled: e.target.checked })}
-            className="h-4 w-4 accent-indigo-500"
-          />
+        <div
+          onClick={() => setWs((prev) => ({ ...prev, enabled: !prev.enabled }))}
+          className="inline-flex items-center gap-2.5 text-xs font-medium text-white cursor-pointer select-none"
+        >
           <span>Webhook Active</span>
-        </label>
+          <GlassSwitch
+            checked={ws.enabled}
+            onChange={(enabled) => setWs({ ...ws, enabled })}
+            ariaLabel="Webhook Active"
+          />
+        </div>
       </div>
 
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3.5 text-xs">
         <div>
-          <label className="block text-[#a1a8b8] mb-1">Discord Webhook URL</label>
+          <label className="block text-[#98a0b3] mb-1.5">Discord Webhook URL</label>
           <input
             type="url"
             value={ws.discordWebhookUrl}
             onChange={(e) => setWs({ ...ws, discordWebhookUrl: e.target.value })}
             placeholder="https://discord.com/api/webhooks/..."
-            className="w-full rounded-xl glass-input px-3.5 py-2 font-mono text-xs"
+            className="w-full h-9 rounded-xl glass-input px-3.5 font-mono text-xs"
           />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-[#a1a8b8] mb-1">Bot Display Name</label>
+            <label className="block text-[#98a0b3] mb-1.5">Bot Display Name</label>
             <input
               type="text"
               value={ws.botName}
               onChange={(e) => setWs({ ...ws, botName: e.target.value })}
-              className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+              className="w-full h-9 rounded-xl glass-input px-3 text-xs"
             />
           </div>
           <div>
-            <label className="block text-[#a1a8b8] mb-1">
+            <label className="block text-[#98a0b3] mb-1.5">
               Ping Staff Role ID (optional)
             </label>
             <input
@@ -429,17 +488,17 @@ export function WebhooksSettingsTab() {
                 setWs({ ...ws, discordAdminRoleId: e.target.value })
               }
               placeholder="123456789012345678"
-              className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+              className="w-full h-9 rounded-xl glass-input px-3 font-mono text-xs"
             />
           </div>
           <div>
-            <label className="block text-[#a1a8b8] mb-1">Bot Avatar URL</label>
+            <label className="block text-[#98a0b3] mb-1.5">Bot Avatar URL</label>
             <input
               type="url"
               value={ws.avatarUrl}
               onChange={(e) => setWs({ ...ws, avatarUrl: e.target.value })}
               placeholder="https://..."
-              className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+              className="w-full h-9 rounded-xl glass-input px-3 font-mono text-xs"
             />
           </div>
         </div>
@@ -450,26 +509,34 @@ export function WebhooksSettingsTab() {
             { key: 'newPunishments' as const, label: 'New Bans & Mutes' },
             { key: 'auditLogs' as const, label: 'Staff Audit Events' },
           ].map((ev) => (
-            <label
+            <div
               key={ev.key}
-              className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 cursor-pointer"
+              onClick={() =>
+                setWs((prev) => ({
+                  ...prev,
+                  notifications: {
+                    ...prev.notifications,
+                    [ev.key]: !prev.notifications[ev.key],
+                  },
+                }))
+              }
+              className="flex items-center justify-between rounded-xl glass-well p-3 cursor-pointer hover:bg-white/[0.04] transition-colors"
             >
               <span className="font-medium text-white">{ev.label}</span>
-              <input
-                type="checkbox"
+              <GlassSwitch
                 checked={ws.notifications[ev.key]}
-                onChange={(e) =>
+                onChange={(checked) =>
                   setWs({
                     ...ws,
                     notifications: {
                       ...ws.notifications,
-                      [ev.key]: e.target.checked,
+                      [ev.key]: checked,
                     },
                   })
                 }
-                className="accent-indigo-500"
+                ariaLabel={ev.label}
               />
-            </label>
+            </div>
           ))}
         </div>
       </div>
@@ -543,6 +610,15 @@ export function KnowledgebaseSettingsTab() {
       .catch(() => {});
   }, []);
 
+  const catOptions = useMemo(
+    () =>
+      cats.map((c) => ({
+        value: String(c.id),
+        label: `Category: ${c.name}`,
+      })),
+    [cats],
+  );
+
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!catName.trim()) return;
@@ -587,7 +663,7 @@ export function KnowledgebaseSettingsTab() {
         method: 'POST',
         body: { migrationType: 'litebans' },
       });
-      toast({ title: 'LiteBans migration task queued for plugin' });
+      toast({ title: 'LiteBans migration task queued for server plugin' });
       const st = await apiFetch<any>('/v1/panel/migration/status');
       setMigStatus(st);
     } catch (err: any) {
@@ -600,13 +676,13 @@ export function KnowledgebaseSettingsTab() {
   return (
     <div className="space-y-5">
       <GlassPanel className="p-5 space-y-4">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <BookOpen className="h-4 w-4 text-indigo-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">
               Public Rules & Knowledgebase Articles
             </h3>
-            <p className="text-xs text-[#6c7486]">
+            <p className="text-xs text-[#636b7d]">
               Published articles appear automatically on the /portal Rules & Guides tab
             </p>
           </div>
@@ -618,7 +694,7 @@ export function KnowledgebaseSettingsTab() {
             value={catName}
             onChange={(e) => setCatName(e.target.value)}
             placeholder="New category (e.g. Server Rules, Appeal FAQ)…"
-            className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs"
+            className="flex-1 h-9 rounded-xl glass-input px-3.5 text-xs"
           />
           <PillButton type="submit" variant="ghost" size="sm">
             Add Category
@@ -626,25 +702,21 @@ export function KnowledgebaseSettingsTab() {
         </form>
 
         {cats.length > 0 && (
-          <form onSubmit={handleAddArticle} className="space-y-2.5 pt-2 border-t border-white/[0.07]">
+          <form onSubmit={handleAddArticle} className="space-y-2.5 pt-3 border-t border-white/[0.065]">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <select
+              <GlassSelect
                 value={artCatId}
-                onChange={(e) => setArtCatId(e.target.value)}
-                className="rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
-              >
-                {cats.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    Category: {c.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setArtCatId}
+                options={catOptions}
+                size="md"
+                className="w-full"
+              />
               <input
                 type="text"
                 value={artTitle}
                 onChange={(e) => setArtTitle(e.target.value)}
                 placeholder="Article title…"
-                className="rounded-xl glass-input px-3 py-2 text-xs"
+                className="h-9 rounded-xl glass-input px-3 text-xs"
               />
             </div>
             <textarea
@@ -652,7 +724,7 @@ export function KnowledgebaseSettingsTab() {
               value={artContent}
               onChange={(e) => setArtContent(e.target.value)}
               placeholder="Rule details or player guide…"
-              className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+              className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
             />
             <PillButton type="submit" variant="primary" size="sm">
               Publish Article
@@ -660,49 +732,51 @@ export function KnowledgebaseSettingsTab() {
           </form>
         )}
 
-        <div className="space-y-2">
-          {cats.map((c) => (
-            <div
-              key={c.id}
-              className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 text-xs space-y-1.5"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-white">{c.name}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    apiFetch(`/v1/panel/knowledgebase/categories/${c.id}`, {
-                      method: 'DELETE',
-                    }).then(loadKb)
-                  }
-                  className="text-[#6c7486] hover:text-red-400 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              {(c.articles || []).map((a: any) => (
-                <div
-                  key={a.id}
-                  className="flex items-center justify-between rounded-lg bg-black/25 px-2.5 py-1.5"
-                >
-                  <span className="text-[#d6dbe6]">{a.title}</span>
+        {cats.length > 0 && (
+          <div className="space-y-2">
+            {cats.map((c) => (
+              <div
+                key={c.id}
+                className="rounded-xl glass-well p-3 text-xs space-y-1.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">{c.name}</span>
                   <button
                     type="button"
                     onClick={() =>
-                      apiFetch(
-                        `/v1/panel/knowledgebase/categories/${c.id}/articles/${a.id}`,
-                        { method: 'DELETE' },
-                      ).then(loadKb)
+                      apiFetch(`/v1/panel/knowledgebase/categories/${c.id}`, {
+                        method: 'DELETE',
+                      }).then(loadKb)
                     }
-                    className="text-[#6c7486] hover:text-red-400 cursor-pointer"
+                    className="text-[#636b7d] hover:text-red-400 cursor-pointer"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
-              ))}
-            </div>
-          ))}
-        </div>
+                {(c.articles || []).map((a: any) => (
+                  <div
+                    key={a.id}
+                    className="flex items-center justify-between rounded-lg bg-black/25 px-2.5 py-1.5"
+                  >
+                    <span className="text-[#d6dbe6]">{a.title}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        apiFetch(
+                          `/v1/panel/knowledgebase/categories/${c.id}/articles/${a.id}`,
+                          { method: 'DELETE' },
+                        ).then(loadKb)
+                      }
+                      className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
       </GlassPanel>
 
       {/* Portal Homepage Quick Cards CRUD */}
@@ -711,7 +785,7 @@ export function KnowledgebaseSettingsTab() {
           <h3 className="text-sm font-semibold text-white">
             Public Portal Quick-Link Cards
           </h3>
-          <p className="text-xs text-[#6c7486]">
+          <p className="text-xs text-[#636b7d]">
             Highlight Discord, Store, Wiki, or Appeal Guidelines at the top of /portal
           </p>
         </div>
@@ -747,21 +821,21 @@ export function KnowledgebaseSettingsTab() {
             value={cardTitle}
             onChange={(e) => setCardTitle(e.target.value)}
             placeholder="Card title (e.g. Orbital Discord)…"
-            className="rounded-xl glass-input px-3 py-2 text-xs"
+            className="h-9 rounded-xl glass-input px-3 text-xs"
           />
           <input
             type="text"
             value={cardDesc}
             onChange={(e) => setCardDesc(e.target.value)}
             placeholder="Short description…"
-            className="rounded-xl glass-input px-3 py-2 text-xs"
+            className="h-9 rounded-xl glass-input px-3 text-xs"
           />
           <input
             type="text"
             value={cardUrl}
             onChange={(e) => setCardUrl(e.target.value)}
             placeholder="https://discord.gg/..."
-            className="rounded-xl glass-input px-3 py-2 font-mono text-xs"
+            className="h-9 rounded-xl glass-input px-3 font-mono text-xs"
           />
           <div className="flex gap-2">
             <input
@@ -769,7 +843,7 @@ export function KnowledgebaseSettingsTab() {
               value={cardBtn}
               onChange={(e) => setCardBtn(e.target.value)}
               placeholder="CTA label"
-              className="w-24 rounded-xl glass-input px-2.5 py-2 text-xs"
+              className="w-24 h-9 rounded-xl glass-input px-2.5 text-xs"
             />
             <PillButton type="submit" variant="primary" size="sm">
               Add Card
@@ -782,11 +856,11 @@ export function KnowledgebaseSettingsTab() {
             {hpCards.map((c: any) => (
               <div
                 key={c.id}
-                className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-xs"
+                className="flex items-center justify-between gap-2 rounded-xl glass-well px-3 py-2.5 text-xs"
               >
                 <div className="min-w-0">
                   <div className="font-semibold text-white truncate">{c.title}</div>
-                  <div className="font-mono text-[10px] text-[#6c7486] truncate">
+                  <div className="font-mono text-[10.5px] text-[#636b7d] truncate">
                     {c.actionUrl}
                   </div>
                 </div>
@@ -797,7 +871,7 @@ export function KnowledgebaseSettingsTab() {
                       method: 'DELETE',
                     }).then(loadHpCards)
                   }
-                  className="text-[#6c7486] hover:text-red-400 cursor-pointer shrink-0"
+                  className="text-[#636b7d] hover:text-red-400 cursor-pointer shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -815,8 +889,8 @@ export function KnowledgebaseSettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               LiteBans Historical Data Migration
             </h3>
-            <p className="text-xs text-[#6c7486]">
-              Import existing bans, mutes, warnings, and IP histories directly from LiteBans via modl-plugin-lite
+            <p className="text-xs text-[#636b7d]">
+              Import existing bans, mutes, warnings, and IP histories directly from LiteBans via the companion server plugin
             </p>
             {migStatus?.currentMigration && (
               <p className="mt-1 font-mono text-[11px] text-indigo-300">
@@ -970,7 +1044,7 @@ export function ServerConnectionTab() {
   };
 
   const originUrl =
-    typeof window !== 'undefined' ? window.location.origin : 'https://mod.orbitalsmp.com';
+    typeof window !== 'undefined' ? window.location.origin : 'https://panel.orbitalsmp.com';
 
   return (
     <div className="space-y-5">
@@ -983,8 +1057,8 @@ export function ServerConnectionTab() {
               <h3 className="text-sm font-semibold text-white">
                 Network Identity & Display
               </h3>
-              <p className="text-xs text-[#6c7486]">
-                Displayed across the workstation rail, login screen, and public appeal portal
+              <p className="text-xs text-[#636b7d]">
+                Displayed across Orbital Control, sign-in screens, and the public appeal portal
               </p>
             </div>
           </div>
@@ -1001,41 +1075,38 @@ export function ServerConnectionTab() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
           <div>
-            <label className="block text-[#a1a8b8] mb-1">Server Display Name</label>
+            <label className="block text-[#98a0b3] mb-1.5">Server Display Name</label>
             <input
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full rounded-xl glass-input px-3.5 py-2 text-xs"
+              className="w-full h-9 rounded-xl glass-input px-3.5 text-xs"
             />
           </div>
           <div>
-            <label className="block text-[#a1a8b8] mb-1">Default Locale</label>
-            <select
+            <label className="block text-[#98a0b3] mb-1.5">Default Locale</label>
+            <GlassSelect
               value={defaultLang}
-              onChange={(e) => setDefaultLang(e.target.value)}
-              className="w-full rounded-xl glass-input px-3.5 py-2 text-xs bg-[#12161f]"
-            >
-              <option value="en">English (en)</option>
-              <option value="de">Deutsch (de)</option>
-              <option value="fr">Français (fr)</option>
-              <option value="es">Español (es)</option>
-            </select>
+              onChange={setDefaultLang}
+              options={LOCALE_OPTIONS}
+              size="md"
+              className="w-full"
+            />
           </div>
         </div>
       </GlassPanel>
 
-      {/* Minecraft Plugin API Key + modl-plugin-lite config.yml */}
+      {/* Minecraft Server Plugin API Key */}
       <GlassPanel className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <KeyRound className="h-4 w-4 text-emerald-400" />
             <div>
               <h3 className="text-sm font-semibold text-white">
-                Minecraft Plugin Connection (modl-plugin-lite)
+                Minecraft Server Plugin Connection
               </h3>
-              <p className="text-xs text-[#6c7486]">
-                Used by Purpur / Paper / Velocity servers to authenticate /v2/minecraft/*, /v3/minecraft/*, and /v1/realtime/ws
+              <p className="text-xs text-[#636b7d]">
+                Authenticates Purpur, Paper, and Velocity nodes over REST and realtime WebSocket
               </p>
             </div>
           </div>
@@ -1044,13 +1115,13 @@ export function ServerConnectionTab() {
           </StatusPill>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.08] bg-[#090c10] px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.075] bg-[#07090d] px-4 py-3">
           <code className="flex-1 font-mono text-xs text-emerald-300 break-all">
             {!keyExists
-              ? 'Click Generate Key to provision X-API-Key'
+              ? 'Click Generate Key to provision server credentials'
               : showKey && revealedKey
                 ? revealedKey
-                : 'modl_live_••••••••••••••••••••••••••••••••'}
+                : '••••••••••••••••••••••••••••••••••••••••'}
           </code>
           {keyExists && (
             <>
@@ -1095,9 +1166,9 @@ export function ServerConnectionTab() {
           </PillButton>
         </div>
 
-        <div className="rounded-xl border border-white/[0.07] bg-[#090c10] p-3.5 font-mono text-[11px] text-[#a1a8b8] space-y-1">
-          <div className="text-[10px] uppercase text-[#6c7486]">
-            plugins/Modl/config.yml
+        <div className="rounded-xl border border-white/[0.07] bg-[#07090d] p-3.5 font-mono text-[11px] text-[#98a0b3] space-y-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-[#636b7d]">
+            Server Plugin Configuration (config.yml)
           </div>
           <pre className="overflow-x-auto text-indigo-200">{`api-key: "${showKey && revealedKey ? revealedKey : '<PASTE_API_KEY>'}"
 backend-url: "${originUrl}"
@@ -1108,14 +1179,14 @@ realtime-enabled: true`}</pre>
       {/* Custom Domain */}
       <GlassPanel className="p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <Globe className="h-4 w-4 text-blue-400" />
             <div>
               <h3 className="text-sm font-semibold text-white">
                 Self-Hosted Panel Domain
               </h3>
-              <p className="text-xs text-[#6c7486]">
-                Configure your reverse-proxy / Cloudflare hostname (no cloud paywall)
+              <p className="text-xs text-[#636b7d]">
+                Configure your reverse-proxy or Cloudflare hostname for public appeal links
               </p>
             </div>
           </div>
@@ -1127,8 +1198,8 @@ realtime-enabled: true`}</pre>
             type="text"
             value={customDomain}
             onChange={(e) => setCustomDomain(e.target.value)}
-            placeholder="mod.orbitalsmp.com"
-            className="flex-1 rounded-xl glass-input px-3.5 py-2 font-mono text-xs"
+            placeholder="panel.orbitalsmp.com"
+            className="flex-1 h-9 rounded-xl glass-input px-3.5 font-mono text-xs"
           />
           <PillButton variant="primary" size="sm" onClick={handleSaveDomain}>
             Save Domain
@@ -1226,7 +1297,7 @@ export function AccountSecurityTab() {
         method: 'POST',
         body: {
           challengeId: start.challengeId,
-          name: passkeyName.trim() || 'Workstation Passkey',
+          name: passkeyName.trim() || 'Orbital Control Passkey',
           credential,
         },
       });
@@ -1258,7 +1329,7 @@ export function AccountSecurityTab() {
                 </h3>
                 <StatusPill tone="indigo">{user?.role}</StatusPill>
               </div>
-              <div className="font-mono text-xs text-[#6c7486]">{user?.email}</div>
+              <div className="font-mono text-xs text-[#636b7d]">{user?.email}</div>
               {user?.minecraftUsername && (
                 <div className="mt-0.5 font-mono text-[11px] text-emerald-400">
                   Linked MC: {user.minecraftUsername}
@@ -1277,8 +1348,8 @@ export function AccountSecurityTab() {
             type="text"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="Panel display handle…"
-            className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs"
+            placeholder="Operator display handle…"
+            className="flex-1 h-9 rounded-xl glass-input px-3.5 text-xs"
           />
           <PillButton
             type="submit"
@@ -1298,7 +1369,7 @@ export function AccountSecurityTab() {
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-indigo-400" />
               <h3 className="text-sm font-semibold text-white">
-                Workstation Password
+                Operator Password
               </h3>
             </div>
             <StatusPill tone={hasPassword ? 'emerald' : 'amber'}>
@@ -1309,19 +1380,19 @@ export function AccountSecurityTab() {
           <form onSubmit={handleSavePassword} className="space-y-3 text-xs">
             {hasPassword && (
               <div>
-                <label className="block text-[#a1a8b8] mb-1">
+                <label className="block text-[#98a0b3] mb-1">
                   Current Password
                 </label>
                 <input
                   type="password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+                  className="w-full h-9 rounded-xl glass-input px-3 text-xs"
                 />
               </div>
             )}
             <div>
-              <label className="block text-[#a1a8b8] mb-1">
+              <label className="block text-[#98a0b3] mb-1">
                 New Password (min 8 characters)
               </label>
               <input
@@ -1331,7 +1402,7 @@ export function AccountSecurityTab() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="••••••••••••"
-                className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+                className="w-full h-9 rounded-xl glass-input px-3 text-xs"
               />
             </div>
             <PillButton
@@ -1361,7 +1432,7 @@ export function AccountSecurityTab() {
               value={passkeyName}
               onChange={(e) => setPasskeyName(e.target.value)}
               placeholder="Label (e.g. MacBook Touch ID)"
-              className="flex-1 rounded-xl glass-input px-3 py-2 text-xs"
+              className="flex-1 h-9 rounded-xl glass-input px-3 text-xs"
             />
             <PillButton
               variant="indigo"
@@ -1378,11 +1449,11 @@ export function AccountSecurityTab() {
             {passkeys.map((pk) => (
               <div
                 key={pk.id}
-                className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-xs"
+                className="flex items-center justify-between rounded-xl glass-well px-3 py-2.5 text-xs"
               >
                 <div>
                   <div className="font-medium text-white">{pk.name}</div>
-                  <div className="font-mono text-[10px] text-[#6c7486]">
+                  <div className="font-mono text-[10.5px] text-[#636b7d]">
                     Added {formatTimestamp(pk.createdAt)}
                   </div>
                 </div>
@@ -1393,15 +1464,15 @@ export function AccountSecurityTab() {
                       method: 'DELETE',
                     }).then(loadSecurity)
                   }
-                  className="text-[#6c7486] hover:text-red-400 cursor-pointer"
+                  className="text-[#636b7d] hover:text-red-400 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
             ))}
             {passkeys.length === 0 && (
-              <p className="text-xs text-[#6c7486]">
-                Register a Touch ID, Windows Hello, or YubiKey passkey for instant 1-tap login.
+              <p className="text-xs text-[#636b7d]">
+                Register a Touch ID, Windows Hello, or YubiKey passkey for instant 1-tap sign-in.
               </p>
             )}
           </div>
@@ -1409,8 +1480,8 @@ export function AccountSecurityTab() {
       </div>
 
       {/* Active Sessions */}
-      <GlassPanel className="p-5 space-y-3">
-        <div className="flex items-center justify-between">
+      <GlassPanel className="overflow-hidden">
+        <div className="flex items-center justify-between border-b border-white/[0.065] px-5 py-3.5">
           <h3 className="text-sm font-semibold text-white">
             Active Browser Sessions ({sessions.length})
           </h3>
@@ -1428,11 +1499,11 @@ export function AccountSecurityTab() {
             </PillButton>
           )}
         </div>
-        <div className="space-y-2">
+        <div className="divide-y divide-white/[0.055]">
           {sessions.map((s) => (
             <div
               key={s.id}
-              className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2.5 text-xs"
+              className="flex items-center justify-between gap-3 px-5 py-3 text-xs"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -1441,7 +1512,7 @@ export function AccountSecurityTab() {
                   </span>
                   {s.isCurrent && <StatusPill tone="emerald">Current</StatusPill>}
                 </div>
-                <div className="font-mono text-[10px] text-[#6c7486]">
+                <div className="font-mono text-[10.5px] text-[#636b7d] tabular-nums">
                   IP: {s.ipAddress || 'local'} · {formatTimestamp(s.createdAt)}
                 </div>
               </div>
@@ -1454,7 +1525,7 @@ export function AccountSecurityTab() {
                       { method: 'DELETE' },
                     ).then(loadSecurity)
                   }
-                  className="text-[#6c7486] hover:text-red-400 cursor-pointer"
+                  className="text-[#636b7d] hover:text-red-400 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

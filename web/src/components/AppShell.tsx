@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity,
   BarChart3,
   ChevronLeft,
   ChevronRight,
@@ -18,8 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useWorkstation } from '../lib/context';
-import { McAvatar, Kbd, StatusPill } from './ui/Primitives';
-import { PillButton } from './ui/PillButton';
+import { McAvatar, Kbd } from './ui/Primitives';
 import { CommandPalette } from './CommandPalette';
 import { PlayerInspectorDrawer } from './PlayerInspectorDrawer';
 
@@ -35,7 +33,7 @@ export function AppShell() {
   } = useWorkstation();
   const [collapsed, setCollapsed] = useState(() => {
     try {
-      return localStorage.getItem('modl.rail.collapsed') === '1';
+      return localStorage.getItem('orbital.rail.collapsed') === '1';
     } catch {
       return false;
     }
@@ -45,13 +43,17 @@ export function AppShell() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('modl.rail.collapsed', collapsed ? '1' : '0');
+      localStorage.setItem('orbital.rail.collapsed', collapsed ? '1' : '0');
     } catch {
       // ignore
     }
   }, [collapsed]);
 
-  const openReports = (liveKpis as any)?.openTicketsTotal ?? liveKpis?.totalOpenReports ?? (((liveKpis as any)?.openChatReports ?? 0) + ((liveKpis as any)?.openGameReports ?? 0));
+  const openReports =
+    (liveKpis as any)?.openTicketsTotal ??
+    liveKpis?.totalOpenReports ??
+    ((liveKpis as any)?.openChatReports ?? 0) +
+      ((liveKpis as any)?.openGameReports ?? 0);
   const onlinePlayers = liveKpis?.onlinePlayers ?? 0;
   const serverName = publicSettings?.serverDisplayName || 'OrbitalSMP';
 
@@ -69,19 +71,19 @@ export function AppShell() {
       shortLabel: 'Triage',
       icon: Inbox,
       badge: openReports > 0 ? openReports : undefined,
-      badgeTone: 'amber' as const,
+      dotColor: 'bg-amber-400',
     },
     {
       to: '/players',
-      label: 'Players Directory',
+      label: 'Players',
       shortLabel: 'Players',
       icon: Users,
       badge: onlinePlayers > 0 ? onlinePlayers : undefined,
-      badgeTone: 'emerald' as const,
+      dotColor: 'bg-emerald-400',
     },
     {
       to: '/punishments',
-      label: 'Punishments Ledger',
+      label: 'Sanctions Ledger',
       shortLabel: 'Ledger',
       icon: Gavel,
     },
@@ -99,7 +101,7 @@ export function AppShell() {
     },
     {
       to: '/settings',
-      label: 'Settings Suite',
+      label: 'Settings',
       shortLabel: 'Settings',
       icon: Settings,
     },
@@ -108,58 +110,58 @@ export function AppShell() {
   const pageTitle = (() => {
     const p = location.pathname;
     if (p === '/') return 'Command Center';
-    if (p.startsWith('/tickets')) return 'Tickets & Reports Triage';
+    if (p.startsWith('/tickets')) return 'Reports & Triage';
     if (p.startsWith('/players')) return 'Players Directory';
-    if (p.startsWith('/punishments')) return 'Punishments Ledger';
-    if (p.startsWith('/logs')) return 'Live Chat & Command Terminal';
-    if (p.startsWith('/analytics')) return 'Analytics & Audit Timeline';
-    if (p.startsWith('/settings')) return 'Workstation Settings';
+    if (p.startsWith('/punishments')) return 'Sanctions Ledger';
+    if (p.startsWith('/logs')) return 'Live Terminal';
+    if (p.startsWith('/analytics')) return 'Analytics & Audit';
+    if (p.startsWith('/settings')) return 'Settings';
     return serverName;
   })();
 
   return (
-    <div className="workstation-mesh flex h-screen w-screen overflow-hidden text-[#f4f5f7]">
-      {/* Floating Translucent Sidebar Rail (Liner Desktop Ergonomics) */}
+    <div className="workstation-mesh flex h-screen w-screen overflow-hidden text-[#ededf0]">
+      {/* Liner Borderless Matte Sidebar Rail (sits directly on #090b10 canvas with zero outer box clutter) */}
       <aside
-        className={`hidden md:flex flex-col shrink-0 m-3 mr-0 rounded-2xl glass-rail transition-[width] duration-200 ease-out ${
-          collapsed ? 'w-[68px]' : 'w-[236px]'
+        className={`hidden md:flex flex-col shrink-0 border-r border-white/[0.06] bg-[#090b10]/65 transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          collapsed ? 'w-[60px]' : 'w-[216px]'
         }`}
       >
         {/* Brand Header */}
-        <div className="flex items-center justify-between gap-2.5 px-3.5 py-3.5 border-b border-white/[0.07]">
+        <div className="flex h-12 items-center justify-between gap-2 px-3.5 shrink-0">
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500/25 to-blue-600/20 border border-indigo-400/30 text-indigo-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.15)]">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/18 ring-1 ring-indigo-400/30 text-indigo-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]">
               {publicSettings?.panelIconUrl ? (
                 <img
                   src={publicSettings.panelIconUrl}
                   alt={serverName}
-                  className="h-6 w-6 rounded-md object-cover"
+                  className="h-5 w-5 rounded object-cover"
                 />
               ) : (
-                <Shield className="h-4 w-4 text-indigo-300" />
+                <Shield className="h-3.5 w-3.5 text-indigo-300" />
               )}
             </div>
             {!collapsed && (
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold tracking-tight text-white">
+                <div className="truncate text-[13px] font-semibold tracking-tight text-[#f4f5f7]">
                   {serverName}
                 </div>
-                <div className="flex items-center gap-1.5 text-[10px] font-mono text-[#6c7486]">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  <span>MODL WORKSTATION</span>
+                <div className="truncate font-mono text-[9.5px] tracking-wider text-[#636b7d]">
+                  ORBITAL CONTROL
                 </div>
               </div>
             )}
           </button>
+
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="rounded-full p-1 text-[#6c7486] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+            className="rounded-md p-1 text-[#636b7d] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
           >
             {collapsed ? (
               <ChevronRight className="h-3.5 w-3.5" />
@@ -169,30 +171,26 @@ export function AppShell() {
           </button>
         </div>
 
-        {/* Cmd+K Spotlight Trigger */}
-        <div className="px-2.5 pt-3 pb-1.5">
+        {/* Single Spotlight Trigger (no duplicate button in top header!) */}
+        <div className="px-2.5 pb-2">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
             className={`w-full flex items-center ${
-              collapsed ? 'justify-center px-0' : 'justify-between px-3'
-            } h-9 rounded-xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-xs text-[#a1a8b8] transition-all cursor-pointer`}
-            title="Command Palette (Cmd+K / Ctrl+K)"
+              collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+            } h-8 rounded-lg glass-control text-xs text-[#8e96a8] hover:text-[#f4f5f7] cursor-pointer`}
+            title="Spotlight Search (Cmd+K / Ctrl+K)"
           >
             <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 text-[#6c7486] shrink-0" />
-              {!collapsed && <span>Search or jump…</span>}
+              <Search className="h-3.5 w-3.5 text-[#636b7d] shrink-0" />
+              {!collapsed && <span>Search…</span>}
             </span>
-            {!collapsed && (
-              <span className="flex items-center gap-0.5">
-                <Kbd>⌘K</Kbd>
-              </span>
-            )}
+            {!collapsed && <Kbd>⌘K</Kbd>}
           </button>
         </div>
 
-        {/* Primary Navigation */}
-        <nav className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1">
+        {/* Primary Navigation — Zero borders on inactive rows */}
+        <nav className="flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -203,34 +201,28 @@ export function AppShell() {
                 title={collapsed ? item.label : undefined}
                 className={({ isActive }) =>
                   `group relative flex items-center ${
-                    collapsed ? 'justify-center px-0' : 'justify-between px-3'
-                  } h-9 rounded-xl text-[13px] font-medium transition-all ${
+                    collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+                  } h-8 rounded-lg text-[13px] font-medium transition-colors duration-150 ${
                     isActive
-                      ? 'bg-white/[0.075] text-white border border-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
-                      : 'text-[#a1a8b8] border border-transparent hover:bg-white/[0.035] hover:text-[#f4f5f7]'
+                      ? 'bg-white/[0.075] text-[#f4f5f7] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                      : 'text-[#8e96a8] hover:bg-white/[0.035] hover:text-[#e6e9ef]'
                   }`
                 }
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="h-4 w-4 shrink-0 opacity-85 group-hover:opacity-100" />
+                  <Icon className="h-[15px] w-[15px] shrink-0 opacity-80 group-hover:opacity-100" />
                   {!collapsed && <span className="truncate">{item.label}</span>}
                 </span>
+
                 {!collapsed && item.badge !== undefined && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                      item.badgeTone === 'amber'
-                        ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
-                        : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
-                    }`}
-                  >
-                    {item.badge}
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#98a0b3] tabular-nums">
+                    <span className={`h-1.5 w-1.5 rounded-full ${item.dotColor}`} />
+                    <span>{item.badge}</span>
                   </span>
                 )}
                 {collapsed && item.badge !== undefined && (
                   <span
-                    className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
-                      item.badgeTone === 'amber' ? 'bg-amber-400' : 'bg-emerald-400'
-                    }`}
+                    className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${item.dotColor}`}
                   />
                 )}
               </NavLink>
@@ -238,22 +230,22 @@ export function AppShell() {
           })}
         </nav>
 
-        {/* Bottom Public Portal Link + Staff Identity Card */}
-        <div className="border-t border-white/[0.07] p-2.5 space-y-2">
+        {/* Footer: Public Portal + Staff Profile */}
+        <div className="border-t border-white/[0.06] p-2.5 space-y-1.5">
           {!collapsed && (
             <button
               type="button"
               onClick={() => navigate('/portal')}
-              className="w-full flex items-center justify-between rounded-xl px-3 py-1.5 text-[11px] text-[#6c7486] hover:text-[#a1a8b8] hover:bg-white/[0.03] transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#636b7d] hover:text-[#c8ceda] hover:bg-white/[0.03] transition-colors cursor-pointer"
             >
-              <span>Public Appeal & Rules Portal</span>
+              <span>Appeals & Rules Portal</span>
               <ExternalLink className="h-3 w-3" />
             </button>
           )}
           <div
             className={`flex items-center ${
-              collapsed ? 'justify-center' : 'justify-between gap-2.5'
-            } rounded-xl border border-white/[0.07] bg-white/[0.025] p-2`}
+              collapsed ? 'justify-center' : 'justify-between gap-2'
+            } rounded-lg px-2 py-1.5 hover:bg-white/[0.03] transition-colors`}
           >
             <button
               type="button"
@@ -274,14 +266,14 @@ export function AppShell() {
               <McAvatar
                 uuid={user?.minecraftUuid}
                 username={user?.minecraftUsername || user?.username}
-                size={30}
+                size={26}
               />
               {!collapsed && (
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-[#f4f5f7]">
+                  <div className="truncate text-xs font-medium text-[#f4f5f7]">
                     {user?.minecraftUsername || user?.username || 'Staff'}
                   </div>
-                  <div className="truncate text-[10px] text-[#6c7486]">
+                  <div className="truncate text-[10.5px] text-[#636b7d]">
                     {user?.role || 'Moderator'}
                   </div>
                 </div>
@@ -292,7 +284,7 @@ export function AppShell() {
                 type="button"
                 onClick={logout}
                 title="Sign out"
-                className="rounded-full p-1.5 text-[#6c7486] hover:bg-red-500/15 hover:text-red-300 transition-colors cursor-pointer"
+                className="rounded-md p-1 text-[#636b7d] hover:bg-red-500/12 hover:text-red-300 transition-colors cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
@@ -301,87 +293,82 @@ export function AppShell() {
         </div>
       </aside>
 
-      {/* Main Content Column */}
+      {/* Main Content Stage */}
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
-        {/* Top Floating Status Bar */}
-        <header className="flex items-center justify-between gap-3 px-4 md:px-6 pt-3 pb-2.5 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <h1 className="truncate text-base md:text-lg font-semibold tracking-tight text-white">
-              {pageTitle}
-            </h1>
-          </div>
+        {/* Compact 48px Top Bar */}
+        <header className="flex h-12 items-center justify-between gap-3 border-b border-white/[0.06] px-4 md:px-6 shrink-0">
+          <h1 className="truncate text-[15px] font-semibold tracking-tight text-[#f4f5f7]">
+            {pageTitle}
+          </h1>
 
-          {/* Top Status Pill: Live Server Connection + Online Players + Open Reports + Staff */}
+          {/* Quiet Live Telemetry Capsule */}
           <div className="flex items-center gap-2">
-            <div className="hidden sm:flex items-center gap-2 rounded-full glass-surface px-3 py-1">
-              <StatusPill
-                tone={wsConnected ? 'emerald' : 'amber'}
-                dot
-                pulse={wsConnected}
-                className="border-0 bg-transparent px-1 py-0"
-              >
-                <span className="font-mono text-[11px]">
-                  {wsConnected ? 'LIVE WS' : 'SYNC'}
+            <div className="flex items-center gap-2.5 rounded-full border border-white/[0.07] bg-white/[0.025] px-3 py-1 text-[11.5px]">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[#98a0b3]">
+                <span className="relative flex h-1.5 w-1.5">
+                  {wsConnected && (
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span
+                    className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
+                      wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                    }`}
+                  />
                 </span>
-              </StatusPill>
+                <span>{wsConnected ? 'LIVE' : 'SYNC'}</span>
+              </span>
 
-              <span className="h-3.5 w-px bg-white/[0.09]" />
+              <span className="h-3 w-px bg-white/[0.08]" />
 
               <button
                 type="button"
                 onClick={() => navigate('/players?online=true')}
-                className="flex items-center gap-1.5 text-[11px] text-[#a1a8b8] hover:text-white transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
                 title="Online Minecraft Players"
               >
-                <Activity className="h-3 w-3 text-emerald-400" />
-                <span className="font-mono font-semibold text-white tabular-nums">
+                <span className="font-mono font-semibold text-[#f4f5f7] tabular-nums">
                   {onlinePlayers}
                 </span>
-                <span className="hidden lg:inline">online</span>
+                <span className="text-[#636b7d]">online</span>
               </button>
 
-              <span className="h-3.5 w-px bg-white/[0.09]" />
+              <span className="h-3 w-px bg-white/[0.08]" />
 
               <button
                 type="button"
                 onClick={() => navigate('/tickets')}
-                className="flex items-center gap-1.5 text-[11px] text-[#a1a8b8] hover:text-white transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
                 title="Open Reports & Tickets"
               >
-                <Inbox
-                  className={`h-3 w-3 ${
-                    openReports > 0 ? 'text-amber-400' : 'text-[#6c7486]'
-                  }`}
-                />
                 <span
                   className={`font-mono font-semibold tabular-nums ${
-                    openReports > 0 ? 'text-amber-300' : 'text-white'
+                    openReports > 0 ? 'text-amber-300' : 'text-[#f4f5f7]'
                   }`}
                 >
                   {openReports}
                 </span>
-                <span className="hidden lg:inline">open</span>
+                <span className="text-[#636b7d]">open</span>
               </button>
             </div>
 
-            <PillButton
-              variant="ghost"
-              size="sm"
+            {/* Mobile-only Spotlight trigger */}
+            <button
+              type="button"
               onClick={() => setPaletteOpen(true)}
-              icon={<Command className="h-3.5 w-3.5 text-indigo-400" />}
+              className="md:hidden rounded-lg glass-control p-1.5 text-[#98a0b3] hover:text-white cursor-pointer"
+              aria-label="Open Spotlight"
             >
-              <span className="hidden sm:inline">Spotlight</span>
-              <Kbd className="ml-0.5">⌘K</Kbd>
-            </PillButton>
+              <Command className="h-4 w-4" />
+            </button>
           </div>
         </header>
 
-        {/* Mobile Bottom Tab Bar */}
-        <main className="flex-1 overflow-y-auto px-4 md:px-6 pb-20 md:pb-6">
+        <main className="flex-1 overflow-y-auto px-4 md:px-6 py-4 pb-20 md:pb-5">
           <Outlet />
         </main>
 
-        <nav className="flex md:hidden fixed bottom-0 inset-x-0 z-40 items-center justify-around border-t border-white/[0.09] bg-[#0c0f14]/90 backdrop-blur-xl py-2 px-2">
+        {/* Mobile Bottom Tab Bar */}
+        <nav className="flex md:hidden fixed bottom-0 inset-x-0 z-40 items-center justify-around border-t border-white/[0.08] bg-[#090b10]/92 backdrop-blur-xl py-2 px-2">
           {navItems.slice(0, 6).map((item) => {
             const Icon = item.icon;
             return (
@@ -390,8 +377,8 @@ export function AppShell() {
                 to={item.to}
                 end={item.end}
                 className={({ isActive }) =>
-                  `flex flex-col items-center gap-0.5 px-2 py-1 rounded-xl text-[10px] ${
-                    isActive ? 'text-white font-semibold' : 'text-[#6c7486]'
+                  `flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg text-[10px] ${
+                    isActive ? 'text-white font-semibold' : 'text-[#636b7d]'
                   }`
                 }
               >

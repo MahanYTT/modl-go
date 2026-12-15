@@ -2,21 +2,24 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  BookOpen,
   CheckCircle2,
   ExternalLink,
-  Gavel,
-  Inbox,
   KeyRound,
-  Send,
   Shield,
   Sparkles,
 } from 'lucide-react';
 import { ApiError, apiFetch } from '../lib/api';
 import { useWorkstation } from '../lib/context';
 import { formatCountdown, formatTimestamp } from '../lib/format';
+import { GlassSelect, SegmentedControl } from '../components/ui/Controls';
 import { PillButton } from '../components/ui/PillButton';
 import { GlassPanel, StatusPill } from '../components/ui/Primitives';
+
+const SUPPORT_TYPE_OPTIONS = [
+  { value: 'support' as const, label: 'General Support' },
+  { value: 'bug' as const, label: 'Bug Report' },
+  { value: 'application' as const, label: 'Staff Application' },
+];
 
 export function PublicPortalPage({
   initialView = 'portal',
@@ -284,15 +287,15 @@ export function PublicPortalPage({
         {/* Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-indigo-400/30 bg-indigo-500/15">
-              <Shield className="h-5 w-5 text-indigo-300" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-400/28 bg-indigo-500/14">
+              <Shield className="h-4 w-4 text-indigo-300" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-white">
-                {serverTitle} · Player Support & Appeals
+              <h1 className="text-[17px] font-semibold tracking-tight text-white">
+                {serverTitle} · Support & Appeals
               </h1>
-              <p className="text-xs text-[#a1a8b8]">
-                Submit punishment appeals, support tickets, or read network rules
+              <p className="text-xs text-[#98a0b3]">
+                Submit punishment appeals, support requests, or review network rules
               </p>
             </div>
           </div>
@@ -303,22 +306,37 @@ export function PublicPortalPage({
             icon={<ArrowLeft className="h-3.5 w-3.5" />}
             onClick={() => navigate(user?.authenticated ? '/' : '/login')}
           >
-            {user?.authenticated ? 'Back to Workstation' : 'Staff Sign In'}
+            {user?.authenticated ? 'Back to Orbital Control' : 'Staff Sign In'}
           </PillButton>
         </div>
 
         {/* Configured Portal Homepage Quick Cards */}
         {homepageCards.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div
+            className={`grid gap-3 ${
+              homepageCards.length === 1
+                ? 'grid-cols-1'
+                : homepageCards.length === 2
+                  ? 'grid-cols-1 sm:grid-cols-2'
+                  : 'grid-cols-1 sm:grid-cols-3'
+            }`}
+          >
             {homepageCards.map((c: any) => (
-              <GlassPanel key={c.id} className="p-4 flex flex-col justify-between gap-3">
-                <div>
+              <GlassPanel
+                key={c.id}
+                className={`p-4 flex gap-3 ${
+                  homepageCards.length === 1
+                    ? 'flex-col sm:flex-row sm:items-center sm:justify-between'
+                    : 'flex-col justify-between'
+                }`}
+              >
+                <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-                    <h3 className="text-xs font-bold text-white">{c.title}</h3>
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                    <h3 className="text-xs font-semibold text-white">{c.title}</h3>
                   </div>
                   {c.description && (
-                    <p className="mt-1 text-xs text-[#a1a8b8] leading-relaxed">
+                    <p className="mt-1 text-xs text-[#98a0b3] leading-relaxed">
                       {c.description}
                     </p>
                   )}
@@ -328,7 +346,7 @@ export function PublicPortalPage({
                     href={c.actionUrl}
                     target={c.actionUrl.startsWith('http') ? '_blank' : undefined}
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-300 hover:text-white"
+                    className="inline-flex items-center gap-1.5 shrink-0 text-xs font-medium text-indigo-300 hover:text-white transition-colors"
                   >
                     <span>{c.actionButtonText || 'Open'}</span>
                     <ExternalLink className="h-3 w-3" />
@@ -339,40 +357,31 @@ export function PublicPortalPage({
           </div>
         )}
 
-        {/* Navigation Pills */}
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { id: 'appeal' as const, label: 'Punishment Appeal', icon: Gavel },
-            { id: 'support' as const, label: 'Support / Bug Report', icon: Inbox },
-            { id: 'lookup' as const, label: 'Check Ticket Status', icon: Send },
-            { id: 'rules' as const, label: 'Rules & Guides', icon: BookOpen },
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
-              <PillButton
-                key={t.id}
-                variant={tab === t.id ? 'indigo' : 'ghost'}
-                size="sm"
-                icon={<Icon className="h-3.5 w-3.5" />}
-                onClick={() => {
-                  setTab(t.id);
-                  setCreatedTicketId(null);
-                }}
-              >
-                {t.label}
-              </PillButton>
-            );
-          })}
+        {/* Calm Segmented Portal Switcher */}
+        <div>
+          <SegmentedControl
+            value={tab}
+            onChange={(next) => {
+              setTab(next);
+              setCreatedTicketId(null);
+            }}
+            items={[
+              { value: 'appeal', label: 'Punishment Appeal' },
+              { value: 'support', label: 'Support & Bugs' },
+              { value: 'lookup', label: 'Track Ticket' },
+              { value: 'rules', label: 'Rules & Guides' },
+            ]}
+          />
         </div>
 
         {createdTicketId && (
-          <GlassPanel className="p-5 border-emerald-500/30 bg-emerald-500/10">
-            <div className="flex items-center justify-between">
+          <GlassPanel className="p-4 border-emerald-500/28 bg-emerald-500/10">
+            <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-emerald-200">
                   Ticket Submitted Successfully
                 </h3>
-                <p className="mt-1 text-xs text-emerald-100/80">
+                <p className="mt-0.5 text-xs text-emerald-100/80">
                   Save your reference ID:{' '}
                   <strong className="font-mono">#{createdTicketId}</strong>
                 </p>
@@ -393,7 +402,7 @@ export function PublicPortalPage({
         )}
 
         {tab === 'appeal' && (
-          <GlassPanel elevated className="p-6">
+          <GlassPanel className="p-6">
             <form
               onSubmit={(e) =>
                 handleCreatePublicTicket(
@@ -405,12 +414,18 @@ export function PublicPortalPage({
               }
               className="space-y-4"
             >
-              <h2 className="text-base font-semibold text-white">
-                Submit a Ban or Mute Appeal
-              </h2>
+              <div>
+                <h2 className="text-[15px] font-semibold text-white">
+                  Submit a Ban or Mute Appeal
+                </h2>
+                <p className="mt-0.5 text-xs text-[#636b7d]">
+                  Provide your disconnect reference ID so moderators can review logs and proof quickly.
+                </p>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                  <label className="block text-xs text-[#98a0b3] mb-1.5">
                     Minecraft Username
                   </label>
                   <input
@@ -419,23 +434,23 @@ export function PublicPortalPage({
                     value={playerName}
                     onChange={(e) => setPlayerName(e.target.value)}
                     placeholder="Your in-game name"
-                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                    className="w-full h-9 rounded-xl glass-input px-3.5 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
-                    Punishment ID (from disconnect screen)
+                  <label className="block text-xs text-[#98a0b3] mb-1.5">
+                    Punishment ID
                   </label>
                   <input
                     type="text"
                     value={punishmentId}
                     onChange={(e) => setPunishmentId(e.target.value)}
                     placeholder="e.g. a1b2c3d4e5f6"
-                    className="w-full rounded-xl glass-input px-3.5 py-2.5 font-mono text-xs"
+                    className="w-full h-9 rounded-xl glass-input px-3.5 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                  <label className="block text-xs text-[#98a0b3] mb-1.5">
                     Contact Email (optional)
                   </label>
                   <input
@@ -443,18 +458,18 @@ export function PublicPortalPage({
                     value={contactEmail}
                     onChange={(e) => setContactEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                    className="w-full h-9 rounded-xl glass-input px-3.5 text-xs"
                   />
                 </div>
               </div>
 
               {/* Live Punishment Verification Banner */}
               {appealInfoLoading ? (
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 py-2.5 text-xs text-[#a1a8b8]">
+                <div className="rounded-xl glass-well px-3.5 py-2.5 text-xs text-[#98a0b3]">
                   Looking up sanction #{punishmentId.trim()}…
                 </div>
               ) : appealInfo ? (
-                <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/10 p-3.5 space-y-1.5 text-xs">
+                <div className="rounded-xl border-l-2 border-l-indigo-400 glass-well p-3.5 space-y-1.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -470,7 +485,7 @@ export function PublicPortalPage({
                         : 'Inactive / Expired'}
                     </StatusPill>
                   </div>
-                  <div className="font-mono text-[11px] text-[#a1a8b8]">
+                  <div className="font-mono text-[11px] text-[#98a0b3]">
                     {appealInfo.pendingStart
                       ? appealInfo.notice
                       : `Issued: ${formatTimestamp(appealInfo.issued)}`}
@@ -484,7 +499,7 @@ export function PublicPortalPage({
               ) : null}
 
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">
+                <label className="block text-xs text-[#98a0b3] mb-1.5">
                   Why should this sanction be appealed or reduced?
                 </label>
                 <textarea
@@ -496,46 +511,53 @@ export function PublicPortalPage({
                   className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
                 />
               </div>
-              <PillButton
-                type="submit"
-                variant="primary"
-                size="lg"
-                loading={submitting}
-              >
-                Submit Appeal
-              </PillButton>
+
+              <div className="flex justify-end">
+                <PillButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={submitting}
+                >
+                  Submit Appeal
+                </PillButton>
+              </div>
             </form>
           </GlassPanel>
         )}
 
         {tab === 'support' && (
-          <GlassPanel elevated className="p-6">
+          <GlassPanel className="p-6">
             <form
               onSubmit={(e) =>
                 handleCreatePublicTicket(e, supportType, supportSubject, supportBody)
               }
               className="space-y-4"
             >
-              <h2 className="text-base font-semibold text-white">
-                Open a Support Ticket
-              </h2>
+              <div>
+                <h2 className="text-[15px] font-semibold text-white">
+                  Open a Support Ticket
+                </h2>
+                <p className="mt-0.5 text-xs text-[#636b7d]">
+                  Report bugs, billing or gameplay issues, or submit a staff application.
+                </p>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                  <label className="block text-xs text-[#98a0b3] mb-1.5">
                     Ticket Type
                   </label>
-                  <select
+                  <GlassSelect
                     value={supportType}
-                    onChange={(e) => setSupportType(e.target.value as any)}
-                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs bg-[#12161f]"
-                  >
-                    <option value="support">General Support</option>
-                    <option value="bug">Bug Report</option>
-                    <option value="application">Staff Application</option>
-                  </select>
+                    onChange={setSupportType}
+                    options={SUPPORT_TYPE_OPTIONS}
+                    size="md"
+                    className="w-full"
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                  <label className="block text-xs text-[#98a0b3] mb-1.5">
                     Minecraft Username
                   </label>
                   <input
@@ -544,11 +566,11 @@ export function PublicPortalPage({
                     value={playerName}
                     onChange={(e) => setPlayerName(e.target.value)}
                     placeholder="Your in-game name"
-                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                    className="w-full h-9 rounded-xl glass-input px-3.5 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                  <label className="block text-xs text-[#98a0b3] mb-1.5">
                     Contact Email (optional)
                   </label>
                   <input
@@ -556,23 +578,25 @@ export function PublicPortalPage({
                     value={contactEmail}
                     onChange={(e) => setContactEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                    className="w-full h-9 rounded-xl glass-input px-3.5 text-xs"
                   />
                 </div>
               </div>
+
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">Subject</label>
+                <label className="block text-xs text-[#98a0b3] mb-1.5">Subject</label>
                 <input
                   type="text"
                   required
                   value={supportSubject}
                   onChange={(e) => setSupportSubject(e.target.value)}
                   placeholder="Short summary…"
-                  className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                  className="w-full h-9 rounded-xl glass-input px-3.5 text-xs"
                 />
               </div>
+
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">Description</label>
+                <label className="block text-xs text-[#98a0b3] mb-1.5">Description</label>
                 <textarea
                   rows={5}
                   required
@@ -582,27 +606,30 @@ export function PublicPortalPage({
                   className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
                 />
               </div>
-              <PillButton
-                type="submit"
-                variant="primary"
-                size="lg"
-                loading={submitting}
-              >
-                Submit Ticket
-              </PillButton>
+
+              <div className="flex justify-end">
+                <PillButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  loading={submitting}
+                >
+                  Submit Ticket
+                </PillButton>
+              </div>
             </form>
           </GlassPanel>
         )}
 
         {tab === 'lookup' && (
-          <GlassPanel elevated className="p-6 space-y-4">
+          <GlassPanel className="p-6 space-y-4">
             <form onSubmit={handleLookup} className="flex gap-2">
               <input
                 type="text"
                 value={lookupId}
                 onChange={(e) => setLookupId(e.target.value)}
-                placeholder="Enter Ticket ID (e.g. APPEAL-123456)…"
-                className="flex-1 rounded-xl glass-input px-3.5 py-2.5 font-mono text-xs"
+                placeholder="Enter Ticket Reference ID (e.g. APPEAL-123456)…"
+                className="flex-1 h-9 rounded-xl glass-input px-3.5 font-mono text-xs"
               />
               <PillButton type="submit" variant="primary" size="md">
                 Check Status
@@ -610,11 +637,13 @@ export function PublicPortalPage({
             </form>
 
             {needsOtp && (
-              <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 space-y-3 text-xs">
+              <div className="rounded-xl border-l-2 border-l-amber-400 glass-well p-4 space-y-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-semibold text-amber-200">
                     <KeyRound className="h-4 w-4 text-amber-300" />
-                    <span>Email Verification Required for #{lookupId.trim().replace(/^#/, '')}</span>
+                    <span>
+                      Email Verification Required for #{lookupId.trim().replace(/^#/, '')}
+                    </span>
                   </div>
                   <PillButton
                     variant="amber"
@@ -637,7 +666,7 @@ export function PublicPortalPage({
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value)}
                     placeholder="6-digit code…"
-                    className="w-40 rounded-xl glass-input px-3 py-2 font-mono text-xs tracking-widest"
+                    className="w-40 h-8 rounded-lg glass-input px-3 font-mono text-xs tracking-widest"
                   />
                   <PillButton
                     type="submit"
@@ -653,7 +682,7 @@ export function PublicPortalPage({
             )}
 
             {publicTicket && (
-              <div className="space-y-3 pt-2 border-t border-white/[0.08]">
+              <div className="space-y-3 pt-3 border-t border-white/[0.07]">
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="font-mono text-xs text-indigo-300">
@@ -674,31 +703,30 @@ export function PublicPortalPage({
                   </StatusPill>
                 </div>
 
-                <div className="space-y-2">
+                <div className="divide-y divide-white/[0.055] rounded-xl glass-well overflow-hidden">
                   {(publicTicket.replies || []).map((rp: any) => (
-                    <div
-                      key={rp.id}
-                      className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-xs"
-                    >
-                      <div className="flex justify-between text-[11px] text-[#a1a8b8] mb-1">
+                    <div key={rp.id} className="p-3.5 text-xs">
+                      <div className="flex justify-between text-[11px] text-[#98a0b3] mb-1">
                         <span className="font-semibold text-white">{rp.name}</span>
-                        <span className="font-mono">{formatTimestamp(rp.created)}</span>
+                        <span className="font-mono tabular-nums">
+                          {formatTimestamp(rp.created)}
+                        </span>
                       </div>
-                      <p className="whitespace-pre-wrap text-[#e5e7eb]">{rp.content}</p>
+                      <p className="whitespace-pre-wrap text-[#e6e9ef]">{rp.content}</p>
                     </div>
                   ))}
                 </div>
 
                 {!publicTicket.locked && (
-                  <form onSubmit={handlePublicReply} className="flex gap-2 pt-2">
+                  <form onSubmit={handlePublicReply} className="flex gap-2 pt-1">
                     <input
                       type="text"
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
                       placeholder="Add a reply…"
-                      className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs"
+                      className="flex-1 h-9 rounded-xl glass-input px-3.5 text-xs"
                     />
-                    <PillButton type="submit" variant="indigo" size="sm">
+                    <PillButton type="submit" variant="indigo" size="md">
                       Reply
                     </PillButton>
                   </form>
@@ -711,28 +739,25 @@ export function PublicPortalPage({
         {tab === 'rules' && (
           <div className="space-y-4">
             {categories.length === 0 ? (
-              <GlassPanel className="p-8 text-center text-xs text-[#6c7486]">
-                No public knowledgebase articles published yet. Staff can publish rules in Settings → Rules & Migration.
+              <GlassPanel className="p-8 text-center text-xs text-[#636b7d]">
+                No public rules or guides published yet. Staff can publish articles in Settings → Rules & Import.
               </GlassPanel>
             ) : (
               categories.map((cat: any) => (
-                <GlassPanel key={cat.id} className="p-5 space-y-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-white">{cat.name}</h3>
+                <GlassPanel key={cat.id} className="overflow-hidden">
+                  <div className="border-b border-white/[0.065] px-5 py-3.5">
+                    <h3 className="text-sm font-semibold text-white">{cat.name}</h3>
                     {cat.description && (
-                      <p className="text-xs text-[#a1a8b8]">{cat.description}</p>
+                      <p className="mt-0.5 text-xs text-[#98a0b3]">{cat.description}</p>
                     )}
                   </div>
-                  <div className="space-y-2">
+                  <div className="divide-y divide-white/[0.055]">
                     {(cat.articles || []).map((art: any) => (
-                      <div
-                        key={art.id}
-                        className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5"
-                      >
+                      <div key={art.id} className="px-5 py-3.5">
                         <h4 className="text-xs font-semibold text-white">
                           {art.title}
                         </h4>
-                        <p className="mt-1 text-xs text-[#a1a8b8] whitespace-pre-wrap">
+                        <p className="mt-1 text-xs text-[#98a0b3] whitespace-pre-wrap leading-relaxed">
                           {art.content}
                         </p>
                       </div>

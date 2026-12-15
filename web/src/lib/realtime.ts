@@ -1,5 +1,5 @@
 /**
- * Zero-dependency binary Protobuf wire encoder/decoder for modl.v1.RealtimeEnvelope
+ * Zero-dependency binary Protobuf wire encoder/decoder for v1.RealtimeEnvelope
  * over /v1/realtime/ws:
  * - RealtimeEnvelope:
  *   field 2 (varint): protocol_version = 1

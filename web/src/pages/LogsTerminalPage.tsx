@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Code2,
   Gavel,
@@ -13,13 +13,12 @@ import { apiFetch } from '../lib/api';
 import { useWorkstation } from '../lib/context';
 import { formatTerminalClock, formatTimestamp } from '../lib/format';
 import type { TerminalLogEntry } from '../lib/types';
+import { GlassSelect, SegmentedControl } from '../components/ui/Controls';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
-  GlassPanel,
   McAvatar,
   Modal,
-  StatusPill,
 } from '../components/ui/Primitives';
 
 export function LogsTerminalPage() {
@@ -38,7 +37,6 @@ export function LogsTerminalPage() {
   const [loading, setLoading] = useState(true);
   const [regexError, setRegexError] = useState<string | null>(null);
 
-  // Selected entry for 20-message surrounding context & quick-punish
   const [selectedEntry, setSelectedEntry] = useState<TerminalLogEntry | null>(null);
   const [contextLines, setContextLines] = useState<TerminalLogEntry[]>([]);
   const [contextLoading, setContextLoading] = useState(false);
@@ -90,7 +88,7 @@ export function LogsTerminalPage() {
   }, [kind, query, useRegex, playerFilter, serverFilter, timeRange, toast]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => loadStream(), 110);
+    const t = window.setTimeout(() => loadStream(), 100);
     return () => window.clearTimeout(t);
   }, [loadStream, realtimeTick]);
 
@@ -128,180 +126,168 @@ export function LogsTerminalPage() {
     }
   };
 
+  const serverOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All Servers' },
+      ...servers.map((sv) => ({ value: sv, label: sv })),
+    ],
+    [servers],
+  );
+
   return (
-    <div className="flex flex-col h-[calc(100vh-88px)] gap-3 animate-panel-in">
-      {/* Terminal Filter & Regex Header */}
-      <GlassPanel className="p-4 space-y-3 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Stream Type Pills */}
-          <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.025] p-0.5">
-            {[
-              { id: 'all' as const, label: 'Unified Stream' },
-              { id: 'chat' as const, label: 'Chat' },
-              { id: 'command' as const, label: '/Commands' },
-              { id: 'audit' as const, label: 'System / Audit' },
-            ].map((k) => (
+    <div className="flex flex-col h-[calc(100vh-84px)] animate-panel-in">
+      {/* SINGLE UNIFIED FORENSIC TERMINAL WINDOW (Header + Monospace Stream in one cohesive Candel instrument) */}
+      <div className="flex-1 rounded-2xl border border-white/[0.075] bg-[#07090d] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden flex flex-col min-h-0">
+        {/* Integrated Terminal Toolbar */}
+        <div className="border-b border-white/[0.065] bg-[#0c0f16] px-3.5 py-2.5 space-y-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl
+                size="xs"
+                value={kind}
+                onChange={setKind}
+                items={[
+                  { value: 'all', label: 'All' },
+                  { value: 'chat', label: 'Chat' },
+                  { value: 'command', label: '/Cmds' },
+                  { value: 'audit', label: 'System' },
+                ]}
+              />
+
+              <div className="relative flex items-center">
+                <Search className="absolute left-2.5 h-3.5 w-3.5 text-[#636b7d]" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={
+                    useRegex
+                      ? 'Regex: (discord\\.gg|killaura|dupe)…'
+                      : 'Search messages or /commands…'
+                  }
+                  className="h-7 w-52 sm:w-64 rounded-lg glass-input pl-8 pr-12 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setUseRegex((v) => !v)}
+                  title="Toggle Regular Expression matching"
+                  className={`absolute right-1 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors cursor-pointer ${
+                    useRegex
+                      ? 'bg-indigo-500 text-white'
+                      : 'text-[#636b7d] hover:text-white'
+                  }`}
+                >
+                  <Code2 className="h-2.5 w-2.5" />
+                  <span>.*</span>
+                </button>
+              </div>
+
+              <div className="relative flex items-center">
+                <User className="absolute left-2.5 h-3.5 w-3.5 text-[#636b7d]" />
+                <input
+                  type="text"
+                  value={playerFilter}
+                  onChange={(e) => setPlayerFilter(e.target.value)}
+                  placeholder="Player / UUID…"
+                  className="h-7 w-36 rounded-lg glass-input pl-8 pr-2.5 font-mono text-xs"
+                />
+              </div>
+
+              <GlassSelect
+                size="xs"
+                value={serverFilter}
+                onChange={setServerFilter}
+                options={serverOptions}
+                menuMinWidth={148}
+              />
+
+              <GlassSelect
+                size="xs"
+                value={timeRange}
+                onChange={(v) => setTimeRange(v as any)}
+                menuMinWidth={132}
+                options={[
+                  { value: '1h', label: 'Last 1h' },
+                  { value: '6h', label: 'Last 6h' },
+                  { value: '24h', label: 'Last 24h' },
+                  { value: '7d', label: 'Last 7d' },
+                  { value: 'all', label: 'All Time' },
+                ]}
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
               <button
-                key={k.id}
                 type="button"
-                onClick={() => setKind(k.id)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  kind === k.id
-                    ? 'bg-white/[0.11] text-white'
-                    : 'text-[#6c7486] hover:text-white'
+                onClick={() => setLiveTail((v) => !v)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11px] transition-colors cursor-pointer ${
+                  liveTail
+                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                    : 'glass-control text-[#98a0b3]'
                 }`}
               >
-                {k.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Live Tail + Refresh */}
-          <div className="flex items-center gap-2">
-            <PillButton
-              variant={liveTail ? 'success' : 'ghost'}
-              size="xs"
-              icon={
-                liveTail ? (
+                {liveTail ? (
                   <Pause className="h-3 w-3" />
                 ) : (
                   <Play className="h-3 w-3" />
-                )
-              }
-              onClick={() => setLiveTail((v) => !v)}
-            >
-              {liveTail ? 'Live Tail ON' : 'Paused'}
-            </PillButton>
-            <PillButton
-              variant="ghost"
-              size="xs"
-              onClick={loadStream}
-              icon={<RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />}
-            >
-              Sync
-            </PillButton>
+                )}
+                <span>{liveTail ? 'LIVE' : 'PAUSED'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={loadStream}
+                title="Sync logs"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg glass-control text-[#98a0b3] hover:text-white cursor-pointer"
+              >
+                <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
           </div>
+
+          {regexError && (
+            <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1 font-mono text-[11px] text-red-300">
+              {regexError}
+            </div>
+          )}
         </div>
 
-        {/* Search + Regex Toggle + Player + Server + Time Window */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-          <div className="md:col-span-5 relative flex items-center">
-            <Search className="absolute left-3.5 h-3.5 w-3.5 text-[#6c7486]" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={
-                useRegex
-                  ? 'Regex pattern, e.g. (discord\\.gg|killaura|dupe)…'
-                  : 'Search chat messages, /commands, keywords…'
-              }
-              className="w-full rounded-full glass-input pl-9 pr-20 py-1.5 font-mono text-xs"
-            />
-            <button
-              type="button"
-              onClick={() => setUseRegex((v) => !v)}
-              title="Toggle Regular Expression matching"
-              className={`absolute right-1.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold transition-all cursor-pointer ${
-                useRegex
-                  ? 'bg-indigo-500 text-white shadow'
-                  : 'bg-white/[0.06] text-[#a1a8b8] hover:text-white'
-              }`}
-            >
-              <Code2 className="h-3 w-3" />
-              <span>.*</span>
-            </button>
-          </div>
-
-          <div className="md:col-span-3 relative flex items-center">
-            <User className="absolute left-3.5 h-3.5 w-3.5 text-[#6c7486]" />
-            <input
-              type="text"
-              value={playerFilter}
-              onChange={(e) => setPlayerFilter(e.target.value)}
-              placeholder="Filter player or UUID…"
-              className="w-full rounded-full glass-input pl-9 pr-3 py-1.5 font-mono text-xs"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <select
-              value={serverFilter}
-              onChange={(e) => setServerFilter(e.target.value)}
-              className="w-full rounded-full glass-input px-3 py-1.5 font-mono text-xs bg-[#12161f]"
-            >
-              <option value="all">All Servers</option>
-              {servers.map((sv) => (
-                <option key={sv} value={sv}>
-                  {sv}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <select
-              value={timeRange}
-              onChange={(e) => setTimeRange(e.target.value as any)}
-              className="w-full rounded-full glass-input px-3 py-1.5 font-mono text-xs bg-[#12161f]"
-            >
-              <option value="1h">Last 1h</option>
-              <option value="6h">Last 6h</option>
-              <option value="24h">Last 24h</option>
-              <option value="7d">Last 7d</option>
-              <option value="all">All Time</option>
-            </select>
-          </div>
+        {/* Status Subbar */}
+        <div className="flex items-center justify-between border-b border-white/[0.045] px-4 py-1.5 font-mono text-[10.5px] text-[#636b7d]">
+          <span>orbital://logs/{kind}</span>
+          <span>{entries.length} lines · click any line for ±20 message context</span>
         </div>
 
-        {regexError && (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-1.5 font-mono text-[11px] text-red-300">
-            {regexError}
-          </div>
-        )}
-      </GlassPanel>
-
-      {/* Monospace Dark Terminal Viewport */}
-      <div className="flex-1 rounded-2xl border border-white/[0.09] bg-[#080b0f] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden flex flex-col min-h-0">
-        <div className="flex items-center justify-between border-b border-white/[0.07] bg-white/[0.02] px-4 py-2 font-mono text-[11px] text-[#6c7486]">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            <span>orbital-terminal://logs/{kind}</span>
-          </div>
-          <span>
-            {entries.length} lines · click any line for ±20 context & quick-punish
-          </span>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-0.5">
+        {/* Fixed-Grid Aligned Forensic Stream */}
+        <div className="flex-1 overflow-y-auto py-2 font-mono text-xs">
           {loading && entries.length === 0 ? (
-            <div className="py-16 text-center text-[#6c7486]">
+            <div className="py-16 text-center text-[#636b7d]">
               Streaming server logs…
             </div>
           ) : entries.length === 0 ? (
             <EmptyState
               icon={<Terminal className="h-5 w-5" />}
               title="No terminal entries match query"
-              description="In-game chat messages, /commands, and system logs submitted by modl-plugin-lite stream here."
+              description="In-game chat messages, /commands, and system logs from connected Minecraft servers stream here."
             />
           ) : (
             entries.map((entry) => (
               <div
                 key={`${entry.kind}-${entry.id}`}
                 onClick={() => openContext(entry)}
-                className="group flex items-start gap-2.5 rounded-lg px-2.5 py-1 hover:bg-white/[0.05] transition-colors cursor-pointer"
+                className="group relative grid grid-cols-[64px_40px_1fr] sm:grid-cols-[66px_42px_minmax(130px,auto)_1fr] items-baseline gap-2.5 px-4 py-1 hover:bg-white/[0.035] transition-colors cursor-pointer"
               >
-                <span className="text-[#596174] shrink-0 select-none">
+                <span className="text-[#555d70] select-none tabular-nums">
                   {formatTerminalClock(entry.timestamp)}
                 </span>
 
                 <span
-                  className={`shrink-0 rounded px-1.5 py-0.2 text-[10px] font-semibold uppercase ${
+                  className={`text-[10px] font-semibold uppercase ${
                     entry.kind === 'command'
-                      ? 'bg-amber-500/15 text-amber-300'
+                      ? 'text-amber-300'
                       : entry.kind === 'audit'
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-indigo-500/15 text-indigo-300'
+                        ? 'text-emerald-300'
+                        : 'text-indigo-300'
                   }`}
                 >
                   {entry.kind === 'command'
@@ -311,32 +297,36 @@ export function LogsTerminalPage() {
                       : 'CHAT'}
                 </span>
 
-                {entry.serverName && (
-                  <span className="text-[#6c7486] shrink-0">[{entry.serverName}]</span>
-                )}
-
-                <span className="font-semibold text-[#d6dbe6] shrink-0">
-                  {entry.username || 'System'}:
+                <span className="hidden sm:inline truncate text-[#c8ceda]">
+                  {entry.serverName && (
+                    <span className="text-[#636b7d] mr-1.5">[{entry.serverName}]</span>
+                  )}
+                  <strong className="font-medium text-[#e6e9ef]">
+                    {entry.username || 'System'}:
+                  </strong>
                 </span>
 
                 <span
-                  className={`break-all flex-1 ${
-                    entry.kind === 'command' ? 'text-amber-100' : 'text-[#f4f5f7]'
+                  className={`break-all pr-24 ${
+                    entry.kind === 'command' ? 'text-amber-100/95' : 'text-[#ededf0]'
                   }`}
                 >
+                  <span className="sm:hidden font-semibold text-[#c8ceda] mr-1.5">
+                    {entry.username || 'System'}:
+                  </span>
                   {entry.content}
                 </span>
 
                 <div
-                  className="hidden group-hover:flex items-center gap-1.5 shrink-0"
+                  className="hidden group-hover:flex items-center gap-1.5 absolute right-3 top-1/2 -translate-y-1/2 bg-[#0c1018]/95 pl-2 py-0.5 rounded"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
                     onClick={() => openContext(entry)}
-                    className="rounded bg-white/[0.08] px-1.5 py-0.5 text-[10px] text-indigo-300 hover:bg-indigo-500/30 cursor-pointer"
+                    className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] text-indigo-300 hover:bg-indigo-500/25 cursor-pointer"
                   >
-                    ±20 Context
+                    ±20
                   </button>
                   {entry.uuid && (
                     <button
@@ -346,7 +336,7 @@ export function LogsTerminalPage() {
                           prefillReason: `Log evidence (${formatTerminalClock(entry.timestamp)}): "${entry.content.slice(0, 80)}"`,
                         })
                       }
-                      className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-red-500/40 cursor-pointer"
+                      className="rounded bg-red-500/18 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-red-500/35 cursor-pointer"
                     >
                       Punish
                     </button>
@@ -362,7 +352,7 @@ export function LogsTerminalPage() {
       <Modal
         open={Boolean(selectedEntry)}
         onClose={() => setSelectedEntry(null)}
-        title="20-Message Surrounding Context & Quick Triage"
+        title="Surrounding Context (±20 Messages)"
         subtitle={
           selectedEntry
             ? `${selectedEntry.username} on [${selectedEntry.serverName || 'server'}] · ${formatTimestamp(selectedEntry.timestamp)}`
@@ -377,14 +367,21 @@ export function LogsTerminalPage() {
                   <McAvatar
                     uuid={selectedEntry.uuid}
                     username={selectedEntry.username}
-                    size={26}
+                    size={24}
                   />
                 )}
-                <span className="font-mono text-xs text-[#a1a8b8]">
+                <span className="font-mono text-xs text-[#98a0b3]">
                   {selectedEntry.username}
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                <PillButton
+                  variant="quiet"
+                  size="sm"
+                  onClick={() => setSelectedEntry(null)}
+                >
+                  Close
+                </PillButton>
                 {selectedEntry.uuid && (
                   <>
                     <PillButton
@@ -407,7 +404,7 @@ export function LogsTerminalPage() {
                         const line = selectedEntry.content;
                         setSelectedEntry(null);
                         openInspector(u, 'punish', {
-                          prefillReason: `Chat/Command log violation: "${line.slice(0, 90)}"`,
+                          prefillReason: `Log violation: "${line.slice(0, 90)}"`,
                         });
                       }}
                     >
@@ -415,21 +412,14 @@ export function LogsTerminalPage() {
                     </PillButton>
                   </>
                 )}
-                <PillButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setSelectedEntry(null)}
-                >
-                  Done
-                </PillButton>
               </div>
             </div>
           )
         }
       >
-        <div className="rounded-xl border border-white/[0.08] bg-[#080b0f] p-3 font-mono text-xs space-y-1 max-h-[54vh] overflow-y-auto">
+        <div className="rounded-xl border border-white/[0.07] bg-[#07090d] py-2 font-mono text-xs max-h-[54vh] overflow-y-auto">
           {contextLoading ? (
-            <div className="py-10 text-center text-[#6c7486]">
+            <div className="py-10 text-center text-[#636b7d]">
               Fetching ±20 surrounding messages…
             </div>
           ) : (
@@ -441,25 +431,26 @@ export function LogsTerminalPage() {
               return (
                 <div
                   key={`${line.kind}-${line.id}`}
-                  className={`flex items-start gap-2.5 rounded-lg px-2.5 py-1 ${
+                  className={`flex items-baseline gap-2.5 px-3.5 py-1 ${
                     isFocus
-                      ? 'bg-indigo-500/22 border border-indigo-400/45 text-white'
-                      : 'text-[#d6dbe6]'
+                      ? 'border-l-2 border-l-indigo-400 bg-indigo-500/[0.14] text-white'
+                      : 'text-[#c8ceda]'
                   }`}
                 >
-                  <span className="text-[#6c7486] shrink-0">
+                  <span className="text-[#555d70] shrink-0 tabular-nums">
                     {formatTerminalClock(line.timestamp)}
                   </span>
-                  <StatusPill
-                    tone={line.kind === 'command' ? 'amber' : 'indigo'}
-                    className="px-1.5 py-0 text-[9px]"
+                  <span
+                    className={`w-9 shrink-0 text-[10px] font-semibold uppercase ${
+                      line.kind === 'command' ? 'text-amber-300' : 'text-indigo-300'
+                    }`}
                   >
                     {line.kind === 'command' ? 'CMD' : 'CHAT'}
-                  </StatusPill>
+                  </span>
                   <button
                     type="button"
                     onClick={() => line.uuid && openInspector(line.uuid, 'overview')}
-                    className="font-semibold text-indigo-300 hover:underline shrink-0 cursor-pointer"
+                    className="font-medium text-indigo-300 hover:underline shrink-0 cursor-pointer"
                   >
                     {line.username}:
                   </button>

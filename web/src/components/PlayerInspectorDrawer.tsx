@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
-  AlertTriangle,
   Check,
   Clock,
   Copy,
@@ -18,7 +17,6 @@ import {
   RotateCcw,
   Search,
   Shield,
-  ShieldAlert,
   StickyNote,
   Terminal,
   UserCheck,
@@ -34,6 +32,7 @@ import {
   formatTerminalClock,
   formatTimestamp,
   isBedrockPlayer,
+  shortUuid,
   toMs,
 } from '../lib/format';
 import type {
@@ -43,6 +42,11 @@ import type {
   PunishmentType,
   TerminalLogEntry,
 } from '../lib/types';
+import {
+  GlassCheckbox,
+  GlassSelect,
+  SegmentedControl,
+} from './ui/Controls';
 import { EvidenceGallery, EvidenceUploader } from './ui/EvidenceUploader';
 import { PillButton } from './ui/PillButton';
 import {
@@ -53,6 +57,19 @@ import {
   RiskBadge,
   StatusPill,
 } from './ui/Primitives';
+
+const CUSTOM_UNIT_OPTIONS = [
+  { value: 'minutes' as const, label: 'Minutes' },
+  { value: 'hours' as const, label: 'Hours' },
+  { value: 'days' as const, label: 'Days' },
+  { value: 'permanent' as const, label: 'Permanent' },
+];
+
+const MOD_DURATION_UNIT_OPTIONS = [
+  { value: 'minutes' as const, label: 'Minutes' },
+  { value: 'hours' as const, label: 'Hours' },
+  { value: 'days' as const, label: 'Days' },
+];
 
 function formatDurSpec(d?: DurationDetail): string {
   if (!d) return '—';
@@ -65,6 +82,20 @@ function formatDurSpec(d?: DurationDetail): string {
   const action = t.includes('mute') ? 'Mute' : t.includes('ban') ? 'Ban' : d.type;
   const u = (d.unit || 'hours').slice(0, 1);
   return `${d.value}${u} ${action}`;
+}
+
+type PunishCategoryKey = 'Social' | 'Gameplay' | 'Administrative';
+
+function categoryForOrdinal(ordinal: number, types: PunishmentType[]): PunishCategoryKey {
+  const found = types.find((t) => t.ordinal === ordinal);
+  if (!found) {
+    if (ordinal <= 5) return 'Administrative';
+    if (ordinal <= 11) return 'Social';
+    return 'Gameplay';
+  }
+  if (found.category === 'Administrative' || found.ordinal <= 5) return 'Administrative';
+  if (found.category === 'Gameplay') return 'Gameplay';
+  return 'Social';
 }
 
 export function PlayerInspectorDrawer() {
@@ -101,6 +132,7 @@ export function PlayerInspectorDrawer() {
 
   // Punish tab state
   const [selectedOrdinal, setSelectedOrdinal] = useState<number>(6);
+  const [punishCat, setPunishCat] = useState<PunishCategoryKey>('Social');
   const [severity, setSeverity] = useState<'low' | 'regular' | 'severe'>('regular');
   const [reason, setReason] = useState('');
   const [evidenceText, setEvidenceText] = useState('');
@@ -138,6 +170,7 @@ export function PlayerInspectorDrawer() {
     }
     if (inspector.preselectOrdinal !== undefined) {
       setSelectedOrdinal(inspector.preselectOrdinal);
+      setPunishCat(categoryForOrdinal(inspector.preselectOrdinal, punishmentTypes));
     }
     if (inspector.prefillReason !== undefined) {
       setReason(inspector.prefillReason || '');
@@ -148,6 +181,7 @@ export function PlayerInspectorDrawer() {
     inspector.attachTicketId,
     inspector.preselectOrdinal,
     inspector.prefillReason,
+    punishmentTypes,
   ]);
 
   const loadPlayer = useCallback(async () => {
@@ -184,7 +218,8 @@ export function PlayerInspectorDrawer() {
         username: latestName,
         firstSeen,
         lastSeen,
-        playtimeSeconds:
+        totalPlaytimeSeconds:
+          rawDetail?.totalPlaytimeSeconds ??
           rawDetail?.playtimeSeconds ??
           (typeof rawDetail?.playtimeHours === 'number'
             ? Math.round(rawDetail.playtimeHours * 3600)
@@ -220,7 +255,6 @@ export function PlayerInspectorDrawer() {
     loadPlayer();
   }, [uuid, realtimeTick, loadPlayer]);
 
-  // Load preview whenever selectedOrdinal changes on Punish tab
   useEffect(() => {
     if (!uuid || activeTab !== 'punish') return;
     let cancelled = false;
@@ -238,7 +272,6 @@ export function PlayerInspectorDrawer() {
     };
   }, [uuid, activeTab, selectedOrdinal, player?.punishments?.length]);
 
-  // Load scoped logs when Logs tab opens
   const loadScopedLogs = useCallback(async () => {
     if (!uuid) return;
     setLogsLoading(true);
@@ -260,7 +293,6 @@ export function PlayerInspectorDrawer() {
     }
   }, [uuid, activeTab, loadScopedLogs]);
 
-  // Load scoped tickets / replays when their tabs open
   useEffect(() => {
     if (!uuid) return;
     if (activeTab === 'tickets') {
@@ -293,9 +325,15 @@ export function PlayerInspectorDrawer() {
   }, [uuid, actionPunishment, contextEntries, closeInspector]);
 
   const groupedTypes = useMemo(() => {
-    const admin = punishmentTypes.filter((t) => t.category === 'Administrative' || t.ordinal <= 5);
-    const social = punishmentTypes.filter((t) => t.category === 'Social' && t.ordinal > 5);
-    const gameplay = punishmentTypes.filter((t) => t.category === 'Gameplay' && t.ordinal > 5);
+    const admin = punishmentTypes
+      .filter((t) => t.category === 'Administrative' || t.ordinal <= 5)
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const social = punishmentTypes
+      .filter((t) => t.category === 'Social' && t.ordinal > 5)
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const gameplay = punishmentTypes
+      .filter((t) => t.category === 'Gameplay' && t.ordinal > 5)
+      .sort((a, b) => a.ordinal - b.ordinal);
     return { admin, social, gameplay };
   }, [punishmentTypes]);
 
@@ -324,6 +362,26 @@ export function PlayerInspectorDrawer() {
     if (lv === 'medium') return 'medium';
     return 'first';
   })();
+
+  const activePunishList =
+    punishCat === 'Social'
+      ? groupedTypes.social
+      : punishCat === 'Gameplay'
+        ? groupedTypes.gameplay
+        : groupedTypes.admin;
+
+  const handleSelectPunishCat = (cat: PunishCategoryKey) => {
+    setPunishCat(cat);
+    const list =
+      cat === 'Social'
+        ? groupedTypes.social
+        : cat === 'Gameplay'
+          ? groupedTypes.gameplay
+          : groupedTypes.admin;
+    if (list.length > 0 && !list.some((x) => x.ordinal === selectedOrdinal)) {
+      setSelectedOrdinal(list[0].ordinal);
+    }
+  };
 
   const handleCopyUuid = () => {
     navigator.clipboard.writeText(player?.minecraftUuid || uuid);
@@ -417,7 +475,7 @@ export function PlayerInspectorDrawer() {
         title: `${selectedType.name} issued to ${player?.username || uuid}`,
         description: attachTicketId
           ? `Linked to ticket #${attachTicketId}`
-          : 'Synced to Minecraft servers over realtime WS',
+          : 'Synced to Minecraft servers in real time',
         tone: 'success',
       });
       setReason('');
@@ -449,7 +507,7 @@ export function PlayerInspectorDrawer() {
             method: 'POST',
             body: {
               type: 'MANUAL_PARDON',
-              reason: modReason.trim() || 'Revoked via Modl Workstation',
+              reason: modReason.trim() || 'Revoked via Orbital Control',
               issuerName: user?.minecraftUsername || user?.username || user?.email,
               issuerId: user?.id,
             },
@@ -471,7 +529,7 @@ export function PlayerInspectorDrawer() {
             body: {
               type: 'MANUAL_DURATION_CHANGE',
               effectiveDuration: String(effectiveMs),
-              reason: modReason.trim() || 'Modified duration via Modl Workstation',
+              reason: modReason.trim() || 'Modified duration via Orbital Control',
               issuerName: user?.minecraftUsername || user?.username || user?.email,
               issuerId: user?.id,
             },
@@ -571,7 +629,7 @@ export function PlayerInspectorDrawer() {
       count: player?.notes?.length || 0,
     },
     { id: 'tickets', label: 'Tickets', icon: <Inbox className="h-3.5 w-3.5" /> },
-    { id: 'names', label: 'Names & Replays', icon: <FileText className="h-3.5 w-3.5" /> },
+    { id: 'names', label: 'Aliases', icon: <FileText className="h-3.5 w-3.5" /> },
   ];
 
   const sortedPunishments = [...(player?.punishments || [])].sort(
@@ -582,27 +640,46 @@ export function PlayerInspectorDrawer() {
       ? player.ipAddresses[player.ipAddresses.length - 1]
       : undefined;
 
+  const effectiveSpecLabel = (() => {
+    if (!selectedType) return '';
+    if (selectedType.durations && !selectedType.singleSeverityPunishment) {
+      return formatDurSpec(selectedType.durations?.[severity]?.[currentOffenseTier]);
+    }
+    if (
+      selectedType.ordinal === 1 ||
+      selectedType.ordinal === 2 ||
+      selectedType.ordinal === 4
+    ) {
+      return customUnit === 'permanent'
+        ? 'Permanent'
+        : `${customVal} ${customUnit}`;
+    }
+    if (selectedType.ordinal === 0) return 'Instant Kick';
+    if (selectedType.ordinal === 5) return 'Permanent Blacklist';
+    return 'Permanent Restriction';
+  })();
+
   return (
     <div className="fixed inset-0 z-[60] flex justify-end">
       <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-black/62 backdrop-blur-[2px]"
         onClick={closeInspector}
       />
 
-      <aside className="relative z-10 flex h-full w-full max-w-3xl flex-col glass-surface-elevated border-l border-white/[0.1] animate-slide-in-right">
+      <aside className="relative z-10 flex h-full w-full max-w-3xl flex-col glass-surface-elevated border-l border-white/[0.09] animate-slide-in-right">
         {/* Top Player Header */}
-        <div className="border-b border-white/[0.08] px-6 pt-5 pb-4">
+        <div className="border-b border-white/[0.075] px-6 pt-5">
           <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0">
+            <div className="flex items-center gap-3.5 min-w-0">
               <McAvatar
                 uuid={player?.minecraftUuid || uuid}
                 username={player?.username}
-                size={52}
+                size={48}
                 online={isOnline}
               />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-lg font-bold tracking-tight text-white">
+                  <h2 className="truncate text-[17px] font-semibold tracking-tight text-white">
                     {player?.username || 'Loading player…'}
                   </h2>
                   <StatusPill
@@ -614,26 +691,26 @@ export function PlayerInspectorDrawer() {
                       ? `Online${player?.lastServer ? ` · ${player.lastServer}` : ''}`
                       : 'Offline'}
                   </StatusPill>
-                  {bedrock && <StatusPill tone="indigo">Bedrock / Floodgate</StatusPill>}
+                  {bedrock && <StatusPill tone="indigo">Bedrock</StatusPill>}
                 </div>
 
-                <div className="mt-1 flex flex-wrap items-center gap-2">
+                <div className="mt-1 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={handleCopyUuid}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-[#a1a8b8] hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
-                    title="Copy Minecraft UUID"
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#8e96a8] hover:text-white transition-colors cursor-pointer"
+                    title="Copy full Minecraft UUID"
                   >
                     <span>{player?.minecraftUuid || uuid}</span>
                     {copiedUuid ? (
                       <Check className="h-3 w-3 text-emerald-400" />
                     ) : (
-                      <Copy className="h-3 w-3 opacity-70" />
+                      <Copy className="h-3 w-3 opacity-60" />
                     )}
                   </button>
                 </div>
 
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
                   <RiskBadge category="Social" level={socialLevel} points={socialPts} />
                   <RiskBadge
                     category="Gameplay"
@@ -658,7 +735,7 @@ export function PlayerInspectorDrawer() {
               <button
                 type="button"
                 onClick={closeInspector}
-                className="rounded-full p-2 text-[#6c7486] hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
+                className="rounded-lg p-1.5 text-[#636b7d] hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
                 aria-label="Close Inspector"
               >
                 <X className="h-4 w-4" />
@@ -666,29 +743,37 @@ export function PlayerInspectorDrawer() {
             </div>
           </div>
 
-          {/* Inspector Sub-Tabs */}
-          <div className="mt-4 flex items-center gap-1 overflow-x-auto pb-0.5">
+          {/* Flush Single-Row Underline Tab Bar (Zero Horizontal Scrollbar) */}
+          <div className="mt-4 -mb-px flex items-center gap-1 overflow-x-auto no-scrollbar">
             {tabs.map((t) => {
               const active = activeTab === t.id;
+              const isPunish = t.id === 'punish';
               return (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id)}
-                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                  className={`relative flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     active
-                      ? t.id === 'punish'
-                        ? 'bg-red-500/20 text-red-300 border border-red-500/35'
-                        : 'bg-white/[0.09] text-white border border-white/[0.14]'
-                      : 'text-[#a1a8b8] border border-transparent hover:bg-white/[0.04] hover:text-white'
+                      ? isPunish
+                        ? 'text-red-300'
+                        : 'text-white'
+                      : 'text-[#8e96a8] hover:text-[#e6e9ef]'
                   }`}
                 >
                   {t.icon}
                   <span>{t.label}</span>
                   {typeof t.count === 'number' && t.count > 0 && (
-                    <span className="rounded-full bg-white/[0.08] px-1.5 font-mono text-[10px]">
+                    <span className="font-mono text-[10.5px] text-[#636b7d] tabular-nums">
                       {t.count}
                     </span>
+                  )}
+                  {active && (
+                    <span
+                      className={`absolute inset-x-2 bottom-0 h-[2px] rounded-t-full ${
+                        isPunish ? 'bg-red-400' : 'bg-indigo-400'
+                      }`}
+                    />
                   )}
                 </button>
               );
@@ -697,98 +782,112 @@ export function PlayerInspectorDrawer() {
         </div>
 
         {/* Body Content */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto px-6 py-5">
           {loading && !player ? (
-            <div className="py-16 text-center text-xs text-[#6c7486]">
+            <div className="py-16 text-center text-xs text-[#636b7d]">
               Loading player telemetry…
             </div>
           ) : activeTab === 'overview' ? (
-            <div className="space-y-5">
-              {/* Skin Render + Telemetry Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-4">
-                <GlassPanel className="flex flex-col items-center justify-center p-4 bg-gradient-to-b from-indigo-500/[0.06] to-transparent">
-                  <McAvatar
-                    uuid={player?.minecraftUuid || uuid}
-                    username={player?.username}
-                    size={68}
-                    body
-                  />
-                  <span className="mt-2.5 font-mono text-[10px] tracking-wider text-[#6c7486]">
-                    SKIN RENDER
-                  </span>
-                </GlassPanel>
+            <div className="space-y-4">
+              {/* Unified Candel 1px Hairline Telemetry Matrix (Skin Pedestal + 2x2 Metrics) */}
+              <GlassPanel className="overflow-hidden">
+                <div className="hairline-matrix grid grid-cols-1 sm:grid-cols-[138px_1fr]">
+                  <div className="hairline-cell flex flex-col items-center justify-center p-4 bg-gradient-to-b from-indigo-500/[0.05] to-transparent">
+                    <McAvatar
+                      uuid={player?.minecraftUuid || uuid}
+                      username={player?.username}
+                      size={64}
+                      body
+                    />
+                    <span className="mt-2 font-mono text-[10px] uppercase tracking-wider text-[#636b7d]">
+                      Skin Model
+                    </span>
+                  </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <GlassPanel className="p-3.5">
-                    <div className="text-[11px] text-[#6c7486]">Total Playtime</div>
-                    <div className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
-                      {formatPlaytime(
-                        player?.totalPlaytimeSeconds ??
-                          (player?.data as any)?.totalPlaytimeSeconds,
-                      )}
-                    </div>
-                    <div className="mt-1 text-[11px] text-[#6c7486]">
-                      Server: {player?.lastServer || (player?.data as any)?.lastServer || 'lobby'}
-                    </div>
-                  </GlassPanel>
-
-                  <GlassPanel className="p-3.5">
-                    <div className="text-[11px] text-[#6c7486]">Last Seen</div>
-                    <div className="mt-1 font-mono text-base font-semibold text-white">
-                      {formatRelativeTime(player?.lastSeen || player?.lastLogin)}
-                    </div>
-                    <div className="mt-1 font-mono text-[10px] text-[#6c7486]">
-                      First: {formatTimestamp(player?.firstSeen)}
-                    </div>
-                  </GlassPanel>
-
-                  <GlassPanel className="p-3.5">
-                    <div className="text-[11px] text-[#6c7486]">Geo & Network</div>
-                    <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
-                      <Globe className="h-3.5 w-3.5 text-indigo-400" />
-                      <span>
-                        {latestIp?.country ||
-                          ((player?.data as any)?.country as string) ||
-                          'Unknown'}
-                      </span>
-                      {latestIp?.region && (
-                        <span className="text-xs font-normal text-[#a1a8b8]">
-                          ({latestIp.region})
+                  <div className="hairline-matrix grid grid-cols-2">
+                    <div className="hairline-cell p-4">
+                      <div className="text-[11px] font-medium text-[#636b7d]">
+                        Total Playtime
+                      </div>
+                      <div className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
+                        {formatPlaytime(
+                          player?.totalPlaytimeSeconds ??
+                            (player?.data as any)?.totalPlaytimeSeconds,
+                        )}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[#636b7d]">
+                        Last server:{' '}
+                        <span className="text-[#98a0b3]">
+                          {player?.lastServer || (player?.data as any)?.lastServer || 'lobby'}
                         </span>
-                      )}
+                      </div>
                     </div>
-                    <div className="mt-1 truncate font-mono text-[10px] text-[#6c7486]">
-                      {latestIp?.asn || ((player?.data as any)?.asn as string) || 'ASN N/A'}
-                    </div>
-                  </GlassPanel>
 
-                  <GlassPanel className="p-3.5">
-                    <div className="text-[11px] text-[#6c7486]">Connection Risk</div>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {latestIp?.proxy || (player?.data as any)?.proxy ? (
-                        <StatusPill tone="crimson">VPN / Proxy</StatusPill>
-                      ) : (
-                        <StatusPill tone="emerald">Residential</StatusPill>
-                      )}
-                      {(latestIp?.hosting || (player?.data as any)?.hosting) && (
-                        <StatusPill tone="amber">Hosting ASN</StatusPill>
-                      )}
+                    <div className="hairline-cell p-4">
+                      <div className="text-[11px] font-medium text-[#636b7d]">Last Seen</div>
+                      <div className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
+                        {formatRelativeTime(player?.lastSeen || player?.lastLogin)}
+                      </div>
+                      <div className="mt-1 font-mono text-[10.5px] text-[#636b7d]">
+                        First: {formatTimestamp(player?.firstSeen)}
+                      </div>
                     </div>
-                    <div className="mt-1.5 font-mono text-[10px] text-[#6c7486]">
-                      {player?.ipAddresses?.length || 0} recorded IP(s)
+
+                    <div className="hairline-cell p-4">
+                      <div className="text-[11px] font-medium text-[#636b7d]">
+                        Geo & Network
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
+                        <Globe className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                        <span className="truncate">
+                          {latestIp?.country ||
+                            ((player?.data as any)?.country as string) ||
+                            'Unknown'}
+                        </span>
+                        {latestIp?.region && (
+                          <span className="truncate text-xs font-normal text-[#98a0b3]">
+                            ({latestIp.region})
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 truncate font-mono text-[10.5px] text-[#636b7d]">
+                        {latestIp?.asn || ((player?.data as any)?.asn as string) || 'ASN N/A'}
+                      </div>
                     </div>
-                  </GlassPanel>
+
+                    <div className="hairline-cell p-4">
+                      <div className="text-[11px] font-medium text-[#636b7d]">
+                        Connection Standing
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {latestIp?.proxy || (player?.data as any)?.proxy ? (
+                          <StatusPill tone="crimson">VPN / Proxy</StatusPill>
+                        ) : (
+                          <StatusPill tone="emerald">Residential</StatusPill>
+                        )}
+                        {(latestIp?.hosting || (player?.data as any)?.hosting) && (
+                          <StatusPill tone="amber">Hosting ASN</StatusPill>
+                        )}
+                      </div>
+                      <div className="mt-1.5 font-mono text-[10.5px] text-[#636b7d]">
+                        {player?.ipAddresses?.length || 0} recorded IP(s)
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              </GlassPanel>
 
-              {/* Linked Alt Accounts Section */}
-              <GlassPanel className="p-4">
-                <div className="flex items-center justify-between gap-3 mb-3">
+              {/* Linked Alt Accounts Section (Borderless Divide List) */}
+              <GlassPanel className="overflow-hidden">
+                <div className="flex items-center justify-between gap-3 border-b border-white/[0.065] px-4 py-3">
                   <div className="flex items-center gap-2">
-                    <Link2 className="h-4 w-4 text-indigo-400" />
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-                      Linked Alt Accounts ({linkedAccounts.length || player?.linkedAccounts?.length || 0})
+                    <Link2 className="h-3.5 w-3.5 text-indigo-400" />
+                    <h3 className="text-xs font-semibold text-white">
+                      Linked Alt Accounts
                     </h3>
+                    <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                      {linkedAccounts.length || player?.linkedAccounts?.length || 0}
+                    </span>
                   </div>
                   <PillButton
                     variant="ghost"
@@ -802,33 +901,40 @@ export function PlayerInspectorDrawer() {
                 </div>
 
                 {linkedAccounts.length === 0 ? (
-                  <p className="text-xs text-[#6c7486]">
-                    No shared-IP alt accounts linked yet. Run &ldquo;Scan Shared IPs&rdquo; to cross-reference login IPs.
+                  <p className="px-4 py-3.5 text-xs text-[#636b7d]">
+                    No shared-IP alt accounts linked yet. Run Scan Shared IPs to cross-reference login sessions.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="divide-y divide-white/[0.055]">
                     {linkedAccounts.map((alt: any) => {
-                      const altUuid = alt.minecraftUuid || alt.uuid || alt;
-                      const altName = alt.username || alt.currentUsername || altUuid;
+                      const altUuid = String(alt.minecraftUuid || alt.uuid || alt);
+                      const altName = alt.username || alt.currentUsername || shortUuid(altUuid);
                       return (
                         <button
                           key={altUuid}
                           type="button"
                           onClick={() => openInspector(altUuid, 'overview')}
-                          className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.025] p-2.5 text-left hover:bg-white/[0.06] transition-colors cursor-pointer"
+                          className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <McAvatar uuid={altUuid} username={altName} size={28} />
+                            <McAvatar uuid={altUuid} username={altName} size={26} />
                             <div className="min-w-0">
-                              <div className="truncate text-xs font-semibold text-white">
+                              <div className="truncate text-xs font-medium text-white">
                                 {altName}
                               </div>
-                              <div className="truncate font-mono text-[10px] text-[#6c7486]">
-                                {altUuid}
+                              <div
+                                className="font-mono text-[10.5px] text-[#636b7d]"
+                                title={altUuid}
+                              >
+                                {shortUuid(altUuid)}
                               </div>
                             </div>
                           </div>
-                          {alt.activeBan && <StatusPill tone="crimson">Banned</StatusPill>}
+                          {alt.activeBan ? (
+                            <StatusPill tone="crimson">Active Ban</StatusPill>
+                          ) : (
+                            <span className="text-[11px] text-[#636b7d]">Inspect →</span>
+                          )}
                         </button>
                       );
                     })}
@@ -836,42 +942,49 @@ export function PlayerInspectorDrawer() {
                 )}
               </GlassPanel>
 
-              {/* IP Telemetry Table */}
+              {/* IP Telemetry Table (Borderless Divide List) */}
               {Array.isArray(player?.ipAddresses) && player.ipAddresses.length > 0 && (
-                <GlassPanel className="p-4">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white mb-3">
-                    IP Session Telemetry
-                  </h3>
-                  <div className="space-y-1.5">
-                    {player.ipAddresses.slice(-6).reverse().map((ip, idx) => (
-                      <div
-                        key={`${ip.ipAddress}-${idx}`}
-                        className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.02] px-3 py-2 text-xs"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="font-mono text-[#f4f5f7]">{ip.ipAddress}</span>
-                          {ip.country && (
-                            <span className="text-[#a1a8b8]">{ip.country}</span>
-                          )}
-                          {ip.proxy && <StatusPill tone="crimson">Proxy</StatusPill>}
+                <GlassPanel className="overflow-hidden">
+                  <div className="border-b border-white/[0.065] px-4 py-3">
+                    <h3 className="text-xs font-semibold text-white">
+                      IP Session Telemetry
+                    </h3>
+                  </div>
+                  <div className="divide-y divide-white/[0.055]">
+                    {player.ipAddresses
+                      .slice(-6)
+                      .reverse()
+                      .map((ip, idx) => (
+                        <div
+                          key={`${ip.ipAddress}-${idx}`}
+                          className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="font-mono text-[#f4f5f7] tabular-nums">
+                              {ip.ipAddress}
+                            </span>
+                            {ip.country && (
+                              <span className="text-[#98a0b3]">{ip.country}</span>
+                            )}
+                            {ip.proxy && <StatusPill tone="crimson">Proxy</StatusPill>}
+                          </div>
+                          <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                            {Array.isArray(ip.logins) ? `${ip.logins.length} logins` : '1 login'} ·{' '}
+                            {formatRelativeTime(ip.firstLogin)}
+                          </span>
                         </div>
-                        <span className="font-mono text-[11px] text-[#6c7486]">
-                          {Array.isArray(ip.logins) ? `${ip.logins.length} logins` : '1 login'} ·{' '}
-                          {formatRelativeTime(ip.firstLogin)}
-                        </span>
-                      </div>
-                    ))}
+                      ))}
                   </div>
                 </GlassPanel>
               )}
             </div>
           ) : activeTab === 'punish' ? (
-            /* 1-CLICK TRIAGE PUNISH WORKFLOW */
-            <div className="space-y-5">
+            /* ABOVE-THE-FOLD 1-CLICK TRIAGE PUNISH WORKFLOW */
+            <div className="space-y-4">
               {attachTicketId && (
-                <div className="flex items-center justify-between rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs text-indigo-200">
+                <div className="flex items-center justify-between rounded-xl border-l-2 border-l-indigo-400 glass-well px-3.5 py-2 text-xs text-indigo-200">
                   <span>
-                    Attaching punishment to report ticket{' '}
+                    Linking sanction to report ticket{' '}
                     <strong className="font-mono">#{attachTicketId}</strong>
                   </span>
                   <button
@@ -884,110 +997,127 @@ export function PlayerInspectorDrawer() {
                 </div>
               )}
 
-              {/* 18 Configured Punishment Types grouped into 3 canonical OrbitalSMP categories */}
-              {[
-                {
-                  title: 'Chat & Social (Ordinals 6–11)',
-                  items: groupedTypes.social,
-                  accent: 'text-blue-400',
-                },
-                {
-                  title: 'Game & Account (Ordinals 12–17)',
-                  items: groupedTypes.gameplay,
-                  accent: 'text-amber-400',
-                },
-                {
-                  title: 'Administrative Actions (Ordinals 0–5)',
-                  items: groupedTypes.admin,
-                  accent: 'text-red-400',
-                },
-              ].map((section) => (
-                <div key={section.title}>
-                  <div
-                    className={`mb-2 text-[11px] font-semibold uppercase tracking-wider ${section.accent}`}
-                  >
-                    {section.title}
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {section.items.map((pt) => {
-                      const selected = pt.ordinal === selectedOrdinal;
-                      return (
-                        <button
-                          key={pt.ordinal}
-                          type="button"
-                          onClick={() => setSelectedOrdinal(pt.ordinal)}
-                          className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
-                            selected
-                              ? 'border-indigo-400/60 bg-indigo-500/15 shadow-[0_0_0_1px_rgba(99,102,241,0.3)]'
-                              : 'border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.05] hover:border-white/[0.15]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="truncate text-xs font-semibold text-white">
-                              {pt.name}
-                            </span>
-                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#a1a8b8]">
-                              #{pt.ordinal}
-                            </span>
-                          </div>
-                          {pt.staffDescription && (
-                            <p className="mt-1 line-clamp-2 text-[10px] text-[#6c7486] leading-snug">
-                              {pt.staffDescription}
-                            </p>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+              {/* Category Switcher + Compact 6-Item Offense Grid */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#98a0b3]">
+                    Sanction Category
+                  </span>
+                  <SegmentedControl
+                    size="xs"
+                    value={punishCat}
+                    onChange={handleSelectPunishCat}
+                    items={[
+                      {
+                        value: 'Social',
+                        label: 'Chat & Social',
+                        count: groupedTypes.social.length,
+                        dotColor: 'bg-blue-400',
+                      },
+                      {
+                        value: 'Gameplay',
+                        label: 'Game & Account',
+                        count: groupedTypes.gameplay.length,
+                        dotColor: 'bg-amber-400',
+                      },
+                      {
+                        value: 'Administrative',
+                        label: 'Administrative',
+                        count: groupedTypes.admin.length,
+                        dotColor: 'bg-red-400',
+                      },
+                    ]}
+                  />
                 </div>
-              ))}
 
-              {/* Escalation Preview Matrix (1st -> Medium -> Habitual auto-highlighted) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {activePunishList.map((pt) => {
+                    const selected = pt.ordinal === selectedOrdinal;
+                    return (
+                      <button
+                        key={pt.ordinal}
+                        type="button"
+                        onClick={() => setSelectedOrdinal(pt.ordinal)}
+                        className={`rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                          selected
+                            ? 'border-indigo-400/60 bg-indigo-500/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                            : 'border-white/[0.065] bg-white/[0.024] hover:bg-white/[0.045] hover:border-white/[0.12]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-xs font-semibold text-white">
+                            {pt.name}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#636b7d] tabular-nums">
+                            #{pt.ordinal}
+                          </span>
+                        </div>
+                        {pt.staffDescription && (
+                          <p className="mt-0.5 line-clamp-1 text-[10.5px] text-[#8e96a8]">
+                            {pt.staffDescription}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Escalation Preview + Reason & Evidence */}
               {selectedType && (
                 <GlassPanel className="p-4 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-semibold text-white">
-                        {selectedType.name} · Escalation Preview
-                      </div>
-                      <div className="text-[11px] text-[#6c7486]">
-                        Current player tier:{' '}
-                        <strong className="uppercase text-amber-300 font-mono">
-                          {currentOffenseTier} offense
-                        </strong>
-                      </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-white">
+                        {selectedType.name}
+                      </span>
+                      <StatusPill
+                        tone={
+                          currentOffenseTier === 'habitual'
+                            ? 'crimson'
+                            : currentOffenseTier === 'medium'
+                              ? 'amber'
+                              : 'emerald'
+                        }
+                      >
+                        {currentOffenseTier === 'first'
+                          ? '1st Offense'
+                          : currentOffenseTier === 'medium'
+                            ? 'Medium Tier'
+                            : 'Habitual Tier'}
+                      </StatusPill>
                     </div>
-                    {selectedType.points && (
-                      <span className="font-mono text-[11px] text-[#a1a8b8]">
+                    {selectedType.points && !selectedType.singleSeverityPunishment && (
+                      <span className="font-mono text-[11px] text-[#98a0b3] tabular-nums">
                         +{selectedType.points[severity] ?? 0} offender pts
                       </span>
                     )}
                   </div>
 
                   {selectedType.durations && !selectedType.singleSeverityPunishment ? (
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-4 gap-2 text-[10px] font-mono uppercase text-[#6c7486] px-1">
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-4 gap-2 text-[10.5px] font-mono text-[#636b7d] px-2.5">
                         <span>Severity</span>
                         <span
                           className={
-                            currentOffenseTier === 'first' ? 'text-emerald-400 font-bold' : ''
+                            currentOffenseTier === 'first' ? 'text-emerald-300 font-semibold' : ''
                           }
                         >
-                          1st Offense {currentOffenseTier === 'first' ? '★' : ''}
+                          1st Offense
                         </span>
                         <span
                           className={
-                            currentOffenseTier === 'medium' ? 'text-amber-300 font-bold' : ''
+                            currentOffenseTier === 'medium' ? 'text-amber-300 font-semibold' : ''
                           }
                         >
-                          2nd / Medium {currentOffenseTier === 'medium' ? '★' : ''}
+                          2nd / Medium
                         </span>
                         <span
                           className={
-                            currentOffenseTier === 'habitual' ? 'text-red-400 font-bold' : ''
+                            currentOffenseTier === 'habitual' ? 'text-red-300 font-semibold' : ''
                           }
                         >
-                          3rd+ / Habitual {currentOffenseTier === 'habitual' ? '★' : ''}
+                          3rd+ / Habitual
                         </span>
                       </div>
                       {(['low', 'regular', 'severe'] as const).map((sevKey) => {
@@ -998,21 +1128,21 @@ export function PlayerInspectorDrawer() {
                             key={sevKey}
                             type="button"
                             onClick={() => setSeverity(sevKey)}
-                            className={`w-full grid grid-cols-4 items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-all cursor-pointer ${
+                            className={`w-full grid grid-cols-4 items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-all cursor-pointer ${
                               activeSev
                                 ? 'border-indigo-400/50 bg-indigo-500/14 text-white'
-                                : 'border-white/[0.07] bg-white/[0.02] text-[#a1a8b8] hover:bg-white/[0.04]'
+                                : 'border-transparent glass-well text-[#98a0b3] hover:bg-white/[0.045]'
                             }`}
                           >
-                            <span className="font-semibold capitalize">{sevKey}</span>
+                            <span className="font-medium capitalize">{sevKey}</span>
                             {(['first', 'medium', 'habitual'] as const).map((tier) => {
                               const highlight = activeSev && currentOffenseTier === tier;
                               return (
                                 <span
                                   key={tier}
-                                  className={`font-mono text-[11px] ${
+                                  className={`font-mono text-[11px] tabular-nums ${
                                     highlight
-                                      ? 'rounded-md bg-amber-400/20 px-1.5 py-0.5 font-bold text-amber-200 border border-amber-400/40 w-fit'
+                                      ? 'rounded-[5px] bg-amber-400/20 px-1.5 py-0.5 font-semibold text-amber-200 border border-amber-400/35 w-fit'
                                       : ''
                                   }`}
                                 >
@@ -1024,12 +1154,12 @@ export function PlayerInspectorDrawer() {
                         );
                       })}
                     </div>
-                  ) : (selectedType.ordinal === 1 ||
-                      selectedType.ordinal === 2 ||
-                      selectedType.ordinal === 4) ? (
+                  ) : selectedType.ordinal === 1 ||
+                    selectedType.ordinal === 2 ||
+                    selectedType.ordinal === 4 ? (
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[11px] text-[#a1a8b8] mb-1">
+                        <label className="block text-[11px] text-[#98a0b3] mb-1">
                           Duration Value
                         </label>
                         <input
@@ -1038,39 +1168,36 @@ export function PlayerInspectorDrawer() {
                           disabled={customUnit === 'permanent'}
                           value={customVal}
                           onChange={(e) => setCustomVal(Number(e.target.value))}
-                          className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+                          className="w-full h-8 rounded-lg glass-input px-3 font-mono text-xs disabled:opacity-45"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#a1a8b8] mb-1">
+                        <label className="block text-[11px] text-[#98a0b3] mb-1">
                           Duration Unit
                         </label>
-                        <select
+                        <GlassSelect
                           value={customUnit}
-                          onChange={(e) => setCustomUnit(e.target.value as any)}
-                          className="w-full rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
-                        >
-                          <option value="minutes">minutes</option>
-                          <option value="hours">hours</option>
-                          <option value="days">days</option>
-                          <option value="permanent">permanent</option>
-                        </select>
+                          onChange={setCustomUnit}
+                          options={CUSTOM_UNIT_OPTIONS}
+                          size="sm"
+                          className="w-full"
+                        />
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-xl bg-white/[0.03] px-3 py-2 text-xs text-[#a1a8b8]">
+                    <div className="rounded-lg glass-well px-3 py-2 text-xs text-[#98a0b3]">
                       {selectedType.ordinal === 0
-                        ? 'Instant Kick from active Minecraft server.'
+                        ? 'Instant disconnect from the active Minecraft server.'
                         : selectedType.ordinal === 5
-                          ? 'Permanent Blacklist across player & linked accounts.'
-                          : 'Single-severity permanent restriction until condition resolved / appealed.'}
+                          ? 'Permanent network blacklist across player & linked accounts.'
+                          : 'Single-severity permanent restriction until resolved or appealed.'}
                     </div>
                   )}
 
                   {/* Reason & Evidence Inputs */}
-                  <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <div>
-                      <label className="block text-[11px] font-medium text-[#a1a8b8] mb-1">
+                      <label className="block text-[11px] font-medium text-[#98a0b3] mb-1">
                         Player-Facing Reason
                       </label>
                       <input
@@ -1080,96 +1207,71 @@ export function PlayerInspectorDrawer() {
                         placeholder={
                           selectedType.playerDescription || `Reason for ${selectedType.name}…`
                         }
-                        className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+                        className="w-full h-8 rounded-lg glass-input px-3 text-xs"
                       />
                     </div>
-                    <div className="space-y-2.5">
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#a1a8b8] mb-1">
-                          Proof / Evidence Note
-                        </label>
-                        <input
-                          type="text"
-                          value={evidenceText}
-                          onChange={(e) => setEvidenceText(e.target.value)}
-                          placeholder="Chat snippet, clip note, anticheat flag…"
-                          className="w-full rounded-xl glass-input px-3 py-2 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-[#a1a8b8] mb-1">
-                          Evidence File or Link (Drop file, Paste Ctrl+V, or URL)
-                        </label>
-                        <EvidenceUploader
-                          uploadType="evidence"
-                          compact
-                          value={evidenceUrl}
-                          onChange={setEvidenceUrl}
-                          onUploaded={(file) => {
-                            if (!evidenceText.trim()) setEvidenceText(file.fileName);
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Enforcement Flags */}
-                    <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#a1a8b8]">
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={silent}
-                          onChange={(e) => setSilent(e.target.checked)}
-                          className="rounded accent-indigo-500"
-                        />
-                        <span>Silent broadcast</span>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#98a0b3] mb-1">
+                        Internal Proof Note
                       </label>
-                      {selectedType.canBeAltBlocking && (
-                        <label className="inline-flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={blockAlts}
-                            onChange={(e) => setBlockAlts(e.target.checked)}
-                            className="rounded accent-indigo-500"
-                          />
-                          <span>Block alt IPs</span>
-                        </label>
-                      )}
-                      {selectedType.canBeStatWiping && (
-                        <label className="inline-flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={wipeStats}
-                            onChange={(e) => setWipeStats(e.target.checked)}
-                            className="rounded accent-red-500"
-                          />
-                          <span>Flag stat wipe</span>
-                        </label>
-                      )}
+                      <input
+                        type="text"
+                        value={evidenceText}
+                        onChange={(e) => setEvidenceText(e.target.value)}
+                        placeholder="Chat snippet, clip note, anticheat flag…"
+                        className="w-full h-8 rounded-lg glass-input px-3 text-xs"
+                      />
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end pt-2">
-                    <PillButton
-                      variant="danger"
-                      size="lg"
-                      loading={issuingPunishment}
-                      icon={<Gavel className="h-4 w-4" />}
-                      onClick={handleIssuePunishment}
-                    >
-                      Issue {selectedType.name}
-                    </PillButton>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#98a0b3] mb-1">
+                      Evidence Attachment (Drop file, Paste Ctrl+V, or URL)
+                    </label>
+                    <EvidenceUploader
+                      uploadType="evidence"
+                      compact
+                      value={evidenceUrl}
+                      onChange={setEvidenceUrl}
+                      onUploaded={(file) => {
+                        if (!evidenceText.trim()) setEvidenceText(file.fileName);
+                      }}
+                    />
+                  </div>
+
+                  {/* Enforcement Flags */}
+                  <div className="flex flex-wrap items-center gap-5 pt-0.5">
+                    <GlassCheckbox
+                      checked={silent}
+                      onChange={setSilent}
+                      label="Silent broadcast"
+                    />
+                    {selectedType.canBeAltBlocking && (
+                      <GlassCheckbox
+                        checked={blockAlts}
+                        onChange={setBlockAlts}
+                        label="Block alt IPs"
+                      />
+                    )}
+                    {selectedType.canBeStatWiping && (
+                      <GlassCheckbox
+                        checked={wipeStats}
+                        onChange={setWipeStats}
+                        label="Flag stat wipe"
+                      />
+                    )}
                   </div>
                 </GlassPanel>
               )}
             </div>
           ) : activeTab === 'history' ? (
             /* PUNISHMENT TIMELINE + INLINE REVOKE / MODIFY / PROOF */
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {sortedPunishments.length === 0 ? (
                 <EmptyState
                   icon={<Shield className="h-5 w-5 text-emerald-400" />}
                   title="Clean Moderation Record"
-                  description="This player has no punishments on OrbitalSMP."
+                  description="This player has no recorded sanctions on OrbitalSMP."
                 />
               ) : (
                 sortedPunishments.map((p) => {
@@ -1184,11 +1286,11 @@ export function PlayerInspectorDrawer() {
                           <span className="font-semibold text-sm text-white">
                             {p.typeName || typeMeta?.name || p.type || `Type #${p.typeOrdinal}`}
                           </span>
-                          <span className="font-mono text-[11px] text-[#6c7486]">
+                          <span className="font-mono text-[11px] text-[#636b7d]">
                             #{p.id}
                           </span>
                           {isPardoned ? (
-                            <StatusPill tone="neutral">Revoked / Pardoned</StatusPill>
+                            <StatusPill tone="neutral">Revoked</StatusPill>
                           ) : isActive ? (
                             <StatusPill tone="crimson" dot pulse>
                               Active · {expMs ? formatCountdown(expMs) : 'Permanent'}
@@ -1215,7 +1317,7 @@ export function PlayerInspectorDrawer() {
                                   setActionPunishment({ pun: p, mode: 'pardon' });
                                 }}
                               >
-                                Revoke / Pardon
+                                Pardon
                               </PillButton>
                               <PillButton
                                 variant="ghost"
@@ -1249,7 +1351,7 @@ export function PlayerInspectorDrawer() {
                         {p.reason || (p.data as any)?.reason || 'No reason specified'}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-[#6c7486]">
+                      <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-[#636b7d] tabular-nums">
                         <span>By: {p.issuerName || 'Console'}</span>
                         <span>Issued: {formatTimestamp(p.issued)}</span>
                         <span>
@@ -1262,8 +1364,8 @@ export function PlayerInspectorDrawer() {
                       </div>
 
                       {Array.isArray(p.evidence) && p.evidence.length > 0 && (
-                        <div className="rounded-xl bg-white/[0.025] p-2.5 space-y-2">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#a1a8b8]">
+                        <div className="rounded-xl glass-well p-2.5 space-y-2">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#98a0b3]">
                             Attached Proof ({p.evidence.length})
                           </div>
                           <EvidenceGallery items={p.evidence} />
@@ -1276,41 +1378,35 @@ export function PlayerInspectorDrawer() {
             </div>
           ) : activeTab === 'logs' ? (
             /* SCOPED MONOSPACE CHAT & COMMAND TERMINAL */
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center rounded-full border border-white/[0.08] bg-white/[0.025] p-0.5">
-                  {(['all', 'chat', 'command'] as const).map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setLogKind(k)}
-                      className={`rounded-full px-3 py-1 text-xs capitalize transition-colors cursor-pointer ${
-                        logKind === k
-                          ? 'bg-white/[0.1] text-white font-medium'
-                          : 'text-[#6c7486] hover:text-white'
-                      }`}
-                    >
-                      {k === 'all' ? 'All Logs' : k === 'chat' ? 'Chat' : 'Commands'}
-                    </button>
-                  ))}
-                </div>
+            <div className="rounded-2xl border border-white/[0.075] bg-[#07090d] overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.065] bg-[#0b0e15] px-3.5 py-2.5">
+                <SegmentedControl
+                  size="xs"
+                  value={logKind}
+                  onChange={setLogKind}
+                  items={[
+                    { value: 'all', label: 'All Logs' },
+                    { value: 'chat', label: 'Chat' },
+                    { value: 'command', label: 'Commands' },
+                  ]}
+                />
                 <div className="relative flex-1 min-w-[180px]">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#6c7486]" />
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
                   <input
                     type="text"
                     value={logSearch}
                     onChange={(e) => setLogSearch(e.target.value)}
                     placeholder="Filter player messages or /commands…"
-                    className="w-full rounded-full glass-input pl-8 pr-3 py-1.5 font-mono text-xs"
+                    className="w-full h-7 rounded-lg glass-input pl-8 pr-3 font-mono text-xs"
                   />
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-white/[0.08] bg-[#090c10] p-3 font-mono text-xs max-h-[58vh] overflow-y-auto space-y-1">
+              <div className="p-2.5 font-mono text-xs max-h-[58vh] overflow-y-auto space-y-0.5">
                 {logsLoading ? (
-                  <div className="py-10 text-center text-[#6c7486]">Loading logs…</div>
+                  <div className="py-10 text-center text-[#636b7d]">Loading logs…</div>
                 ) : logs.length === 0 ? (
-                  <div className="py-10 text-center text-[#6c7486]">
+                  <div className="py-10 text-center text-[#636b7d]">
                     No chat or command logs recorded for this player.
                   </div>
                 ) : (
@@ -1319,10 +1415,10 @@ export function PlayerInspectorDrawer() {
                       key={`${entry.kind}-${entry.id}`}
                       type="button"
                       onClick={() => openLogContext(entry)}
-                      className="w-full flex items-start gap-2.5 rounded-lg px-2 py-1 text-left hover:bg-white/[0.05] transition-colors cursor-pointer group"
+                      className="w-full flex items-start gap-2.5 rounded-md px-2 py-1 text-left hover:bg-white/[0.045] transition-colors cursor-pointer group"
                       title="Click to inspect ±20 surrounding server messages"
                     >
-                      <span className="text-[#6c7486] shrink-0">
+                      <span className="text-[#636b7d] shrink-0 tabular-nums">
                         {formatTerminalClock(entry.timestamp)}
                       </span>
                       <span
@@ -1335,9 +1431,9 @@ export function PlayerInspectorDrawer() {
                         {entry.kind === 'command' ? 'CMD' : 'CHAT'}
                       </span>
                       {entry.server && (
-                        <span className="text-[#6c7486] shrink-0">[{entry.server}]</span>
+                        <span className="text-[#636b7d] shrink-0">[{entry.server}]</span>
                       )}
-                      <span className="text-[#e5e7eb] break-all flex-1">
+                      <span className="text-[#e6e9ef] break-all flex-1">
                         {entry.kind === 'command' && !String(entry.content).startsWith('/')
                           ? `/${entry.content}`
                           : entry.content}
@@ -1359,7 +1455,7 @@ export function PlayerInspectorDrawer() {
                   value={newNote}
                   onChange={(e) => setNewNote(e.target.value)}
                   placeholder="Write an internal moderator note on this player…"
-                  className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs"
+                  className="flex-1 h-9 rounded-xl glass-input px-3.5 text-xs"
                 />
                 <PillButton
                   type="submit"
@@ -1377,27 +1473,27 @@ export function PlayerInspectorDrawer() {
                 <EmptyState
                   icon={<MessageSquare className="h-5 w-5" />}
                   title="No staff notes yet"
-                  description="Leave internal context for other OrbitalSMP moderators."
+                  description="Leave internal context for fellow OrbitalSMP moderators."
                 />
               ) : (
-                <div className="space-y-2.5">
+                <GlassPanel className="divide-y divide-white/[0.055] overflow-hidden">
                   {[...player.notes]
                     .sort((a, b) => toMs(b.date) - toMs(a.date))
                     .map((n) => (
-                      <GlassPanel key={n.id} className="p-3.5">
+                      <div key={n.id} className="p-4">
                         <p className="text-xs text-[#f4f5f7] leading-relaxed">{n.text}</p>
-                        <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-[#6c7486]">
+                        <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] text-[#636b7d] tabular-nums">
                           <span>{n.issuerName || 'Staff'}</span>
                           <span>{formatTimestamp(n.date)}</span>
                         </div>
-                      </GlassPanel>
+                      </div>
                     ))}
-                </div>
+                </GlassPanel>
               )}
             </div>
           ) : activeTab === 'tickets' ? (
             /* SCOPED TICKETS & REPORTS */
-            <div className="space-y-2.5">
+            <div>
               {playerTickets.length === 0 ? (
                 <EmptyState
                   icon={<Inbox className="h-5 w-5" />}
@@ -1405,72 +1501,80 @@ export function PlayerInspectorDrawer() {
                   description="Tickets created by or filed against this player appear here."
                 />
               ) : (
-                playerTickets.map((t: any) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      closeInspector();
-                      navigate(`/tickets?id=${encodeURIComponent(t.id)}`);
-                    }}
-                    className="w-full rounded-2xl glass-surface p-3.5 text-left hover:bg-white/[0.05] transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono text-xs font-semibold text-indigo-300">
-                          #{t.id}
-                        </span>
-                        <span className="truncate text-xs font-semibold text-white">
-                          {t.subject}
-                        </span>
+                <GlassPanel className="divide-y divide-white/[0.055] overflow-hidden">
+                  {playerTickets.map((t: any) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        closeInspector();
+                        navigate(`/tickets?id=${encodeURIComponent(t.id)}`);
+                      }}
+                      className="w-full px-4 py-3 text-left hover:bg-white/[0.035] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono text-xs font-semibold text-indigo-300">
+                            #{t.id}
+                          </span>
+                          <span className="truncate text-xs font-medium text-white">
+                            {t.subject}
+                          </span>
+                        </div>
+                        <StatusPill
+                          tone={
+                            String(t.status).toLowerCase() === 'open' ? 'amber' : 'emerald'
+                          }
+                        >
+                          {t.status}
+                        </StatusPill>
                       </div>
-                      <StatusPill
-                        tone={
-                          String(t.status).toLowerCase() === 'open' ? 'amber' : 'emerald'
-                        }
-                      >
-                        {t.status}
-                      </StatusPill>
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-3 font-mono text-[11px] text-[#6c7486]">
-                      <span className="uppercase">{t.type}</span>
-                      <span>Creator: {t.creatorName || 'Unknown'}</span>
-                      {t.reportedPlayer && <span>Reported: {t.reportedPlayer}</span>}
-                      <span>{formatRelativeTime(t.created)}</span>
-                    </div>
-                  </button>
-                ))
+                      <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-[#636b7d]">
+                        <span className="uppercase">{t.type}</span>
+                        <span>Creator: {t.creatorName || 'Unknown'}</span>
+                        {t.reportedPlayer && <span>Reported: {t.reportedPlayer}</span>}
+                        <span>{formatRelativeTime(t.created)}</span>
+                      </div>
+                    </button>
+                  ))}
+                </GlassPanel>
               )}
             </div>
           ) : (
             /* NAME HISTORY & REPLAYS */
-            <div className="space-y-5">
-              <GlassPanel className="p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-                    Known Username History ({player?.usernames?.length || 0})
+            <div className="space-y-4">
+              <GlassPanel className="overflow-hidden">
+                <div className="flex items-center justify-between border-b border-white/[0.065] px-4 py-3">
+                  <h3 className="text-xs font-semibold text-white">
+                    Known Username History
                   </h3>
+                  <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                    {player?.usernames?.length || 0}
+                  </span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="divide-y divide-white/[0.055]">
                   {(player?.usernames || []).map((u, idx) => (
                     <div
                       key={`${u.username}-${idx}`}
-                      className="flex items-center justify-between rounded-xl bg-white/[0.025] px-3 py-2 text-xs"
+                      className="flex items-center justify-between px-4 py-2.5 text-xs"
                     >
                       <span className="font-mono font-medium text-white">{u.username}</span>
-                      <span className="font-mono text-[11px] text-[#6c7486]">
+                      <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
                         {formatTimestamp(u.date)}
                       </span>
                     </div>
                   ))}
                 </div>
-                <form onSubmit={handleAddUsername} className="flex gap-2 pt-1">
+                <form
+                  onSubmit={handleAddUsername}
+                  className="flex gap-2 border-t border-white/[0.065] bg-white/[0.015] p-3"
+                >
                   <input
                     type="text"
                     value={newUsername}
                     onChange={(e) => setNewUsername(e.target.value)}
                     placeholder="Record historical username alias…"
-                    className="flex-1 rounded-xl glass-input px-3 py-1.5 font-mono text-xs"
+                    className="flex-1 h-8 rounded-lg glass-input px-3 font-mono text-xs"
                   />
                   <PillButton
                     type="submit"
@@ -1484,23 +1588,28 @@ export function PlayerInspectorDrawer() {
                 </form>
               </GlassPanel>
 
-              <GlassPanel className="p-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-white mb-2">
-                  Attached Replays ({replays.length})
-                </h3>
+              <GlassPanel className="overflow-hidden">
+                <div className="flex items-center justify-between border-b border-white/[0.065] px-4 py-3">
+                  <h3 className="text-xs font-semibold text-white">Attached Replays</h3>
+                  <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                    {replays.length}
+                  </span>
+                </div>
                 {replays.length === 0 ? (
-                  <p className="text-xs text-[#6c7486]">
-                    No .modlreplay captures attached to this player yet.
+                  <p className="px-4 py-3.5 text-xs text-[#636b7d]">
+                    No replay captures attached to this player yet.
                   </p>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="divide-y divide-white/[0.055]">
                     {replays.map((rp: any) => (
                       <div
                         key={rp.id}
-                        className="flex items-center justify-between rounded-xl bg-white/[0.025] px-3 py-2 text-xs"
+                        className="flex items-center justify-between px-4 py-2.5 text-xs"
                       >
                         <span className="font-mono text-white">{rp.id}</span>
-                        <span className="text-[#6c7486]">{formatTimestamp(rp.createdAt)}</span>
+                        <span className="font-mono text-[#636b7d] tabular-nums">
+                          {formatTimestamp(rp.createdAt)}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -1509,6 +1618,36 @@ export function PlayerInspectorDrawer() {
             </div>
           )}
         </div>
+
+        {/* Pinned Sticky Enforcement Footer on Punish Tab (Zero Scrolling Required!) */}
+        {activeTab === 'punish' && selectedType && (
+          <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] bg-[#0d1119]/95 px-6 py-3.5 backdrop-blur-md">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <span className="truncate">{selectedType.name}</span>
+                <span className="text-[#636b7d]">·</span>
+                <span className="font-mono text-amber-300 tabular-nums">
+                  {effectiveSpecLabel}
+                </span>
+              </div>
+              <div className="truncate text-[11px] text-[#636b7d]">
+                Target: <span className="text-[#98a0b3]">{player?.username || shortUuid(uuid)}</span>
+                {silent ? ' · Silent' : ''}
+                {blockAlts ? ' · Alt-IP Block' : ''}
+              </div>
+            </div>
+
+            <PillButton
+              variant="danger"
+              size="md"
+              loading={issuingPunishment}
+              icon={<Gavel className="h-3.5 w-3.5" />}
+              onClick={handleIssuePunishment}
+            >
+              Issue {selectedType.name}
+            </PillButton>
+          </div>
+        )}
       </aside>
 
       {/* Inline Punishment Action Modal (Revoke / Duration / Evidence) */}
@@ -1547,32 +1686,30 @@ export function PlayerInspectorDrawer() {
           {actionPunishment?.mode === 'duration' && (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">New Duration</label>
+                <label className="block text-xs text-[#98a0b3] mb-1">New Duration</label>
                 <input
                   type="number"
                   min={1}
                   value={modDurVal}
                   onChange={(e) => setModDurVal(Number(e.target.value))}
-                  className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+                  className="w-full h-9 rounded-xl glass-input px-3 font-mono text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">Unit</label>
-                <select
+                <label className="block text-xs text-[#98a0b3] mb-1">Unit</label>
+                <GlassSelect
                   value={modDurUnit}
-                  onChange={(e) => setModDurUnit(e.target.value as any)}
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
-                >
-                  <option value="minutes">minutes</option>
-                  <option value="hours">hours</option>
-                  <option value="days">days</option>
-                </select>
+                  onChange={setModDurUnit}
+                  options={MOD_DURATION_UNIT_OPTIONS}
+                  size="md"
+                  className="w-full"
+                />
               </div>
             </div>
           )}
           {actionPunishment?.mode === 'evidence' && (
             <div>
-              <label className="block text-xs text-[#a1a8b8] mb-1">
+              <label className="block text-xs text-[#98a0b3] mb-1">
                 Evidence Screenshot / Clip / URL (Drop file or Ctrl+V paste)
               </label>
               <EvidenceUploader
@@ -1586,7 +1723,7 @@ export function PlayerInspectorDrawer() {
             </div>
           )}
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">
+            <label className="block text-xs text-[#98a0b3] mb-1">
               {actionPunishment?.mode === 'evidence' ? 'Evidence Description' : 'Reason'}
             </label>
             <textarea
@@ -1612,23 +1749,23 @@ export function PlayerInspectorDrawer() {
         subtitle="Chronological chat & command window around selected log line"
         maxWidth="max-w-2xl"
       >
-        <div className="rounded-xl border border-white/[0.08] bg-[#090c10] p-3 font-mono text-xs space-y-1 max-h-[55vh] overflow-y-auto">
+        <div className="rounded-xl border border-white/[0.075] bg-[#07090d] p-3 font-mono text-xs space-y-1 max-h-[55vh] overflow-y-auto">
           {contextEntries?.map((c) => {
             const isPivot = Math.abs(c.timestamp - contextPivotTs) < 500;
             return (
               <div
                 key={`${c.kind}-${c.id}`}
                 className={`flex items-start gap-2 rounded px-2 py-1 ${
-                  isPivot ? 'bg-indigo-500/20 border border-indigo-400/35' : ''
+                  isPivot ? 'bg-indigo-500/18 border-l-2 border-l-indigo-400' : ''
                 }`}
               >
-                <span className="text-[#6c7486] shrink-0">
+                <span className="text-[#636b7d] shrink-0 tabular-nums">
                   {formatTerminalClock(c.timestamp)}
                 </span>
                 <span className="font-semibold text-indigo-300 shrink-0">
                   {c.username}:
                 </span>
-                <span className="text-[#e5e7eb] break-all">{c.content}</span>
+                <span className="text-[#e6e9ef] break-all">{c.content}</span>
               </div>
             );
           })}

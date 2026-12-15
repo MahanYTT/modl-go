@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -10,17 +10,22 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldAlert,
   Trophy,
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useWorkstation } from '../lib/context';
 import { formatTimestamp } from '../lib/format';
+import {
+  GlassSelect,
+  SegmentedControl,
+  SmoothAreaChart,
+} from '../components/ui/Controls';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
   GlassPanel,
+  McAvatar,
   Modal,
   StatusPill,
 } from '../components/ui/Primitives';
@@ -36,11 +41,9 @@ export function AnalyticsPage() {
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Audit log filters
   const [auditSearch, setAuditSearch] = useState('');
   const [auditLevel, setAuditLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
 
-  // Staff Drilldown & Emergency Rollback modal
   const [drillStaff, setDrillStaff] = useState<string | null>(null);
   const [staffDetail, setStaffDetail] = useState<any | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -115,7 +118,7 @@ export function AnalyticsPage() {
         },
       );
       toast({
-        title: `Rolled back punishment #${punishmentId}`,
+        title: `Rolled back sanction #${punishmentId}`,
         tone: 'success',
       });
       await openStaffDrilldown(drillStaff);
@@ -196,9 +199,14 @@ export function AnalyticsPage() {
     ? playerStats.loginsByCountry
     : [];
 
-  // Merge daily sanctions & daily tickets into a unified chronological bar series
+  // Build padded 14-day chronological timeline so SmoothAreaChart always draws a crisp multi-day curve
   const dailySeries = useMemo(() => {
-    const map = new Map<string, { date: string; punishments: number; tickets: number }>();
+    const map = new Map<string, { label: string; punishments: number; tickets: number }>();
+    const daysCount = period === '7d' ? 7 : 14;
+    for (let i = daysCount - 1; i >= 0; i--) {
+      const iso = new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10);
+      map.set(iso, { label: iso.slice(5), punishments: 0, tickets: 0 });
+    }
     const pDays = Array.isArray(punStats?.dailyPunishments)
       ? punStats.dailyPunishments
       : [];
@@ -207,27 +215,29 @@ export function AnalyticsPage() {
       : [];
     for (const d of pDays) {
       if (!d?.date) continue;
-      map.set(d.date, {
-        date: d.date,
-        punishments: Number(d.count || 0),
+      const cur = map.get(d.date) || {
+        label: String(d.date).slice(5),
+        punishments: 0,
         tickets: 0,
-      });
+      };
+      cur.punishments = Number(d.count || 0);
+      map.set(d.date, cur);
     }
     for (const d of tDays) {
       if (!d?.date) continue;
-      const cur = map.get(d.date) || { date: d.date, punishments: 0, tickets: 0 };
+      const cur = map.get(d.date) || {
+        label: String(d.date).slice(5),
+        punishments: 0,
+        tickets: 0,
+      };
       cur.tickets = Number(d.count || 0);
       map.set(d.date, cur);
     }
-    return Array.from(map.values())
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(-14);
-  }, [punStats, tktStats]);
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, v]) => v);
+  }, [punStats, tktStats, period]);
 
-  const maxDaily = Math.max(
-    1,
-    ...dailySeries.map((d) => d.punishments + d.tickets),
-  );
   const maxType = Math.max(1, ...byType.map((x) => Number(x.count || 0)));
   const maxCat = Math.max(1, ...byCategory.map((x) => Number(x.count || 0)));
 
@@ -267,7 +277,7 @@ export function AnalyticsPage() {
   const renderDelta = (pct?: number) => {
     const val = Number(pct ?? 0);
     if (!Number.isFinite(val) || val === 0) {
-      return <span className="font-mono text-[11px] text-[#6c7486]">0% vs prev</span>;
+      return <span className="font-mono text-[11px] text-[#636b7d]">0%</span>;
     }
     const up = val > 0;
     return (
@@ -289,172 +299,138 @@ export function AnalyticsPage() {
 
   return (
     <div className="space-y-4 animate-panel-in">
-      {/* Period Selector Header */}
-      <GlassPanel className="p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-white">
-            Network Moderation Analytics & Staff Rollback Audit
-          </h2>
-          <p className="text-xs text-[#6c7486]">
-            Full unlocked self-hosted telemetry across sanctions, resolution velocity, geo security, and emergency staff rollbacks
-          </p>
-        </div>
-
+      {/* Compact Period Toolbar (no redundant inner header box!) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-[#98a0b3]">
+          Network telemetry across sanctions, resolution velocity, geo sessions, and emergency staff rollbacks
+        </p>
         <div className="flex items-center gap-2">
-          <div className="flex items-center rounded-full border border-white/[0.08] bg-white/[0.025] p-0.5">
-            {(['7d', '30d', '90d', 'all'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setPeriod(p)}
-                className={`rounded-full px-3 py-1 font-mono text-xs uppercase cursor-pointer ${
-                  period === p
-                    ? 'bg-white/[0.12] text-white font-semibold'
-                    : 'text-[#6c7486] hover:text-white'
-                }`}
-              >
-                {p}
-              </button>
-            ))}
-          </div>
-          <PillButton
-            variant="ghost"
-            size="sm"
+          <SegmentedControl
+            size="xs"
+            value={period}
+            onChange={setPeriod}
+            items={[
+              { value: '7d', label: '7D' },
+              { value: '30d', label: '30D' },
+              { value: '90d', label: '90D' },
+              { value: 'all', label: 'ALL' },
+            ]}
+          />
+          <button
+            type="button"
             onClick={loadAll}
-            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
+            title="Refresh analytics"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg glass-control text-[#98a0b3] hover:text-white cursor-pointer"
           >
-            Refresh
-          </PillButton>
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
-      </GlassPanel>
+      </div>
 
-      {/* Top Overview KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <GlassPanel className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
+      {/* Candel 1px Hairline KPI Matrix */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 hairline-matrix rounded-2xl overflow-hidden border border-white/[0.07]">
+        <div className="hairline-cell p-4">
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
             <span>Tracked Players</span>
             {renderDelta(overview?.playerChange)}
           </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold text-white tabular-nums">
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {Number(overview?.totalPlayers ?? 0).toLocaleString()}
           </div>
-        </GlassPanel>
+        </div>
 
-        <GlassPanel className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
+        <div className="hairline-cell p-4">
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
             <span>Total Reports & Tickets</span>
             {renderDelta(overview?.ticketChange)}
           </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold text-white tabular-nums">
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {Number(overview?.totalTickets ?? 0).toLocaleString()}
           </div>
-        </GlassPanel>
+        </div>
 
-        <GlassPanel className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
+        <div className="hairline-cell p-4">
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
             <span>Open Queue Load</span>
-            <StatusPill tone="amber">Live</StatusPill>
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
           </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold text-amber-300 tabular-nums">
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {Number(overview?.activeTickets ?? 0).toLocaleString()}
           </div>
-        </GlassPanel>
+        </div>
 
-        <GlassPanel className="p-4">
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
-            <span>Active Staff Roster</span>
-            <StatusPill tone="indigo">Unlocked</StatusPill>
+        <div className="hairline-cell p-4">
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
+            <span>Staff Roster</span>
+            <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
           </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold text-indigo-300 tabular-nums">
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {Number(overview?.totalStaff ?? staffRows.length).toLocaleString()}
           </div>
-        </GlassPanel>
+        </div>
       </div>
 
-      {/* Daily Velocity Bar Chart + Resolution Time */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-4">
+      {/* Smooth Daily Spline Chart + Resolution Turnaround */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.7fr_1fr] gap-4">
         <GlassPanel className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-4 w-4 text-indigo-400" />
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              <h3 className="text-[13.5px] font-semibold text-[#f4f5f7]">
                 Daily Enforcement & Report Volume
               </h3>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-[#a1a8b8]">
+            <div className="flex items-center gap-4 text-xs text-[#636b7d]">
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-red-400" />
-                Sanctions
+                <span className="h-2 w-2 rounded-full bg-[#6366f1]" />
+                Tickets
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-indigo-400" />
-                Tickets
+                <span className="h-2 w-2 rounded-full bg-[#ef4444]" />
+                Sanctions
               </span>
             </div>
           </div>
 
-          {dailySeries.length === 0 ? (
-            <p className="py-10 text-center text-xs text-[#6c7486]">
-              Daily volume bars populate automatically as reports and punishments are recorded.
-            </p>
-          ) : (
-            <div className="grid grid-cols-7 sm:grid-cols-14 gap-2 items-end h-36 pt-4">
-              {dailySeries.map((d) => {
-                const pPct = Math.round((d.punishments / maxDaily) * 100);
-                const tPct = Math.round((d.tickets / maxDaily) * 100);
-                return (
-                  <div
-                    key={d.date}
-                    className="flex flex-col items-center gap-1.5 h-full justify-end group"
-                    title={`${d.date}: ${d.punishments} sanction(s), ${d.tickets} ticket(s)`}
-                  >
-                    <div className="w-full flex flex-col justify-end gap-0.5 h-28 rounded-lg bg-white/[0.025] p-1 overflow-hidden">
-                      {d.tickets > 0 && (
-                        <div
-                          className="w-full rounded-sm bg-indigo-400/85 transition-all"
-                          style={{ height: `${Math.max(8, tPct)}%` }}
-                        />
-                      )}
-                      {d.punishments > 0 && (
-                        <div
-                          className="w-full rounded-sm bg-red-400/85 transition-all"
-                          style={{ height: `${Math.max(8, pPct)}%` }}
-                        />
-                      )}
-                    </div>
-                    <span className="font-mono text-[9px] text-[#6c7486] group-hover:text-white">
-                      {d.date.slice(5)}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <SmoothAreaChart
+            height={188}
+            data={dailySeries}
+            series={[
+              { key: 'tickets', label: 'Tickets', color: '#6366f1' },
+              { key: 'punishments', label: 'Sanctions', color: '#ef4444' },
+            ]}
+          />
         </GlassPanel>
 
         <GlassPanel className="p-5 space-y-3">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-emerald-400" />
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-              Avg Resolution Time by Category
+            <h3 className="text-[13.5px] font-semibold text-[#f4f5f7]">
+              Avg Resolution Time
             </h3>
           </div>
           {avgResByCat.length === 0 ? (
-            <p className="py-8 text-xs text-[#6c7486]">
-              Resolution turnaround times appear once tickets are resolved.
+            <p className="py-10 text-xs text-[#636b7d]">
+              Turnaround times populate automatically once reports or tickets are resolved.
             </p>
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y divide-white/[0.05]">
               {avgResByCat.map((item) => (
                 <div
                   key={item.category}
-                  className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2 text-xs"
+                  className="flex items-center justify-between py-2.5 text-xs"
                 >
-                  <span className="font-mono uppercase text-[#d6dbe6]">
+                  <span className="font-mono uppercase text-[#c8ceda]">
                     {item.category}
                   </span>
                   <StatusPill
-                    tone={item.avgHours <= 2 ? 'emerald' : item.avgHours <= 12 ? 'indigo' : 'amber'}
+                    tone={
+                      item.avgHours <= 2
+                        ? 'emerald'
+                        : item.avgHours <= 12
+                          ? 'indigo'
+                          : 'amber'
+                    }
                   >
                     {item.avgHours}h avg
                   </StatusPill>
@@ -465,32 +441,28 @@ export function AnalyticsPage() {
         </GlassPanel>
       </div>
 
-      {/* Breakdown Cards */}
+      {/* Breakdown Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Punishments by Type */}
         <GlassPanel className="p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <BarChart3 className="h-4 w-4 text-red-400" />
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-              Sanctions by Type ({period})
-            </h3>
-          </div>
+          <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#98a0b3]">
+            Sanctions by Type ({period})
+          </h3>
           {byType.length === 0 ? (
-            <p className="py-6 text-xs text-[#6c7486]">No sanctions in this window.</p>
+            <p className="py-6 text-xs text-[#636b7d]">No sanctions in this window.</p>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {byType.slice(0, 8).map((item) => {
                 const cnt = Number(item.count || 0);
                 const pct = Math.round((cnt / maxType) * 100);
                 return (
                   <div key={item.type} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-[#d6dbe6] truncate">{item.type}</span>
-                      <span className="font-mono text-white">{cnt}</span>
+                      <span className="text-[#e6e9ef] truncate">{item.type}</span>
+                      <span className="font-mono text-[#98a0b3] tabular-nums">{cnt}</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-white/[0.05] overflow-hidden">
+                    <div className="h-1 rounded-full bg-white/[0.05] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-red-500 to-amber-500"
+                        className="h-full rounded-full bg-red-400/85"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -501,32 +473,28 @@ export function AnalyticsPage() {
           )}
         </GlassPanel>
 
-        {/* Tickets by Category */}
         <GlassPanel className="p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-indigo-400" />
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-              Reports & Tickets by Category
-            </h3>
-          </div>
+          <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#98a0b3]">
+            Reports by Category
+          </h3>
           {byCategory.length === 0 ? (
-            <p className="py-6 text-xs text-[#6c7486]">No tickets in this window.</p>
+            <p className="py-6 text-xs text-[#636b7d]">No tickets in this window.</p>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {byCategory.map((item) => {
                 const cnt = Number(item.count || 0);
                 const pct = Math.round((cnt / maxCat) * 100);
                 return (
                   <div key={item.category} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-[#d6dbe6] uppercase font-mono">
+                      <span className="text-[#e6e9ef] uppercase font-mono">
                         {item.category}
                       </span>
-                      <span className="font-mono text-white">{cnt}</span>
+                      <span className="font-mono text-[#98a0b3] tabular-nums">{cnt}</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-white/[0.05] overflow-hidden">
+                    <div className="h-1 rounded-full bg-white/[0.05] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-blue-400"
+                        className="h-full rounded-full bg-indigo-400/85"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -537,36 +505,32 @@ export function AnalyticsPage() {
           )}
         </GlassPanel>
 
-        {/* Connection Security & Geo Telemetry */}
         <GlassPanel className="p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-emerald-400" />
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              <Globe className="h-3.5 w-3.5 text-emerald-400" />
+              <h3 className="text-xs font-semibold uppercase tracking-[0.06em] text-[#98a0b3]">
                 Geo & Proxy Telemetry
               </h3>
             </div>
-            <div className="flex items-center gap-1.5">
-              <StatusPill tone="crimson">
-                <ShieldAlert className="h-3 w-3" />
-                <span>{playerStats?.suspiciousActivity?.proxyCount ?? 0} VPN</span>
-              </StatusPill>
-            </div>
+            <span className="font-mono text-[11px] text-[#98a0b3]">
+              {playerStats?.suspiciousActivity?.proxyCount ?? 0} VPN
+            </span>
           </div>
 
           {byCountry.length === 0 ? (
-            <p className="py-6 text-xs text-[#6c7486]">
-              Geo-IP country counts appear as players connect.
+            <p className="py-6 text-xs text-[#636b7d]">
+              Country session distribution populates as players connect.
             </p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="divide-y divide-white/[0.045]">
               {byCountry.slice(0, 7).map((c) => (
                 <div
                   key={c.country}
-                  className="flex items-center justify-between rounded-xl bg-white/[0.025] px-3 py-1.5 text-xs"
+                  className="flex items-center justify-between py-1.5 text-xs"
                 >
-                  <span className="text-[#d6dbe6]">{c.country}</span>
-                  <span className="font-mono text-white">{c.count}</span>
+                  <span className="text-[#e6e9ef]">{c.country}</span>
+                  <span className="font-mono text-[#98a0b3] tabular-nums">{c.count}</span>
                 </div>
               ))}
             </div>
@@ -574,20 +538,21 @@ export function AnalyticsPage() {
         </GlassPanel>
       </div>
 
-      {/* Staff Enforcement Output (Clickable Drilldown + Rollback!) + Searchable Audit Trail */}
+      {/* Staff Rollback Leaderboard + Searchable Audit Log */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <GlassPanel className="p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Trophy className="h-4 w-4 text-amber-400" />
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-                Staff Leaderboard & Rollback Drilldown
+              <h3 className="text-[13.5px] font-semibold text-[#f4f5f7]">
+                Staff Output & Rollback Audit
               </h3>
             </div>
-            <span className="text-[11px] text-[#6c7486]">
-              Click staff member to inspect or rollback
+            <span className="text-[11px] text-[#636b7d]">
+              Click staff to inspect or rollback
             </span>
           </div>
+
           {staffRows.length === 0 ? (
             <EmptyState
               icon={<Users className="h-5 w-5" />}
@@ -595,21 +560,22 @@ export function AnalyticsPage() {
               description="Moderator enforcement totals populate automatically."
             />
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y divide-white/[0.05]">
               {staffRows.map((s: any) => (
                 <button
                   key={s.username}
                   type="button"
                   onClick={() => openStaffDrilldown(s.username)}
-                  className="w-full flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-2.5 text-xs hover:bg-white/[0.06] hover:border-indigo-400/35 transition-all cursor-pointer text-left"
+                  className="w-full flex items-center justify-between py-2.5 px-2 -mx-2 rounded-lg text-xs hover:bg-white/[0.035] transition-colors cursor-pointer text-left"
                 >
                   <div className="flex items-center gap-2.5">
-                    <span className="font-semibold text-white">{s.username}</span>
+                    <McAvatar username={s.username} size={24} />
+                    <span className="font-medium text-[#f4f5f7]">{s.username}</span>
                     <StatusPill tone="neutral">{s.role}</StatusPill>
                   </div>
-                  <div className="flex items-center gap-3 font-mono text-[11px]">
-                    <span className="text-red-300">{s.punishments} sanctions</span>
-                    <span className="text-indigo-300">{s.ticketReplies} replies</span>
+                  <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+                    <span className="text-[#c8ceda]">{s.punishments} sanctions</span>
+                    <span className="text-[#636b7d]">{s.ticketReplies} replies</span>
                   </div>
                 </button>
               ))}
@@ -621,29 +587,31 @@ export function AnalyticsPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-indigo-400" />
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              <h3 className="text-[13.5px] font-semibold text-[#f4f5f7]">
                 System & Staff Audit Log
               </h3>
             </div>
             <div className="flex items-center gap-1.5">
-              <select
+              <GlassSelect
+                size="xs"
                 value={auditLevel}
-                onChange={(e) => setAuditLevel(e.target.value as any)}
-                className="rounded-full glass-input px-2.5 py-1 text-[11px] bg-[#12161f]"
-              >
-                <option value="all">All Levels</option>
-                <option value="info">Info</option>
-                <option value="warn">Warn</option>
-                <option value="error">Error</option>
-              </select>
+                onChange={(v) => setAuditLevel(v as any)}
+                menuMinWidth={128}
+                options={[
+                  { value: 'all', label: 'All Levels' },
+                  { value: 'info', label: 'Info' },
+                  { value: 'warn', label: 'Warn' },
+                  { value: 'error', label: 'Error' },
+                ]}
+              />
               <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3 w-3 text-[#6c7486]" />
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3 w-3 text-[#636b7d]" />
                 <input
                   type="text"
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
                   placeholder="Filter audit…"
-                  className="w-36 rounded-full glass-input pl-7 pr-2.5 py-1 text-[11px]"
+                  className="h-7 w-36 rounded-lg glass-input pl-7 pr-2.5 text-[11.5px]"
                 />
               </div>
             </div>
@@ -652,24 +620,24 @@ export function AnalyticsPage() {
           {filteredAuditLogs.length === 0 ? (
             <EmptyState
               icon={<Activity className="h-5 w-5" />}
-              title="No matching audit log entries"
-              description="Role changes, settings updates, rollbacks, and ticket actions are recorded here."
+              title="No matching audit entries"
+              description="Role changes, settings updates, rollbacks, and moderation events appear here."
             />
           ) : (
-            <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+            <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.045] pr-1">
               {filteredAuditLogs.map((lg: any, idx) => (
                 <div
                   key={lg.id || idx}
-                  className="flex items-start justify-between gap-3 rounded-xl bg-white/[0.025] px-3 py-2 text-xs"
+                  className="flex items-start justify-between gap-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="text-[#f4f5f7]">{lg.description || lg.message}</div>
-                    <div className="font-mono text-[10px] text-[#6c7486]">
+                    <div className="text-[#e6e9ef]">{lg.description || lg.message}</div>
+                    <div className="font-mono text-[10.5px] text-[#636b7d]">
                       {lg.source || 'system'} · {String(lg.level || 'info').toUpperCase()}
                     </div>
                   </div>
-                  <span className="font-mono text-[10px] text-[#6c7486] shrink-0">
-                    {formatTimestamp(lg.createdAt || lg.timestamp)}
+                  <span className="font-mono text-[10.5px] text-[#636b7d] shrink-0 tabular-nums">
+                    {formatTimestamp(lg.createdAt || lg.timestamp || lg.date)}
                   </span>
                 </div>
               ))}
@@ -690,13 +658,12 @@ export function AnalyticsPage() {
         maxWidth="max-w-3xl"
       >
         {detailLoading ? (
-          <div className="py-12 text-center text-xs text-[#6c7486]">
+          <div className="py-12 text-center text-xs text-[#636b7d]">
             Loading moderator enforcement ledger…
           </div>
         ) : (
           <div className="space-y-4 text-xs">
-            {/* Emergency Rollback Controls */}
-            <div className="rounded-2xl border border-red-500/25 bg-red-500/[0.07] p-4 space-y-3">
+            <div className="rounded-r-xl border-l-2 border-l-red-400 bg-red-500/[0.07] p-4 space-y-3">
               <div className="flex items-center gap-2 text-red-200 font-semibold">
                 <AlertTriangle className="h-4 w-4 text-red-400" />
                 <span>Emergency Staff Sanction Rollback</span>
@@ -734,41 +701,44 @@ export function AnalyticsPage() {
                   icon={<RotateCcw className="h-3 w-3" />}
                   onClick={() => handleRollbackStaffWindow(undefined)}
                 >
-                  Rollback All Active Sanctions by {drillStaff}
+                  Rollback All Active Sanctions
                 </PillButton>
               </div>
             </div>
 
-            {/* Recent Punishments Issued by This Staff Member */}
             <div className="space-y-2">
-              <div className="font-semibold uppercase tracking-wider text-[#a1a8b8] text-[11px]">
-                Issued Sanctions ({Array.isArray(staffDetail?.punishments) ? staffDetail.punishments.length : 0})
+              <div className="font-semibold uppercase tracking-[0.06em] text-[#636b7d] text-[11px]">
+                Issued Sanctions (
+                {Array.isArray(staffDetail?.punishments)
+                  ? staffDetail.punishments.length
+                  : 0}
+                )
               </div>
               {!Array.isArray(staffDetail?.punishments) ||
               staffDetail.punishments.length === 0 ? (
-                <div className="rounded-xl bg-white/[0.025] p-4 text-[#6c7486]">
-                  No punishments issued by {drillStaff} in this window.
+                <div className="rounded-xl glass-well p-4 text-[#636b7d]">
+                  No sanctions issued by {drillStaff} in this window.
                 </div>
               ) : (
-                <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                <div className="divide-y divide-white/[0.05] max-h-72 overflow-y-auto pr-1">
                   {staffDetail.punishments.map((p: any) => (
                     <div
                       key={p.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2"
+                      className="flex items-center justify-between gap-3 py-2.5"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-white">
+                          <span className="font-medium text-white">
                             {p.playerUsername || p.playerUuid}
                           </span>
                           <StatusPill tone={p.pardoned ? 'neutral' : 'crimson'}>
                             {p.type}
                           </StatusPill>
-                          <span className="font-mono text-[10px] text-[#6c7486]">
+                          <span className="font-mono text-[10.5px] text-[#636b7d]">
                             #{p.id}
                           </span>
                         </div>
-                        <div className="truncate text-[#a1a8b8] mt-0.5">
+                        <div className="truncate text-[#98a0b3] mt-0.5">
                           {p.reason || 'No reason'} · {formatTimestamp(p.issuedAt)}
                         </div>
                       </div>

@@ -100,7 +100,7 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
       const s = await apiFetch<PublicSettings>('/v1/public/settings');
       setPublicSettings(s);
       if (s?.serverDisplayName) {
-        document.title = `${s.serverDisplayName} · Modl Workstation`;
+        document.title = `${s.serverDisplayName} · Orbital Control`;
       }
     } catch {
       setPublicSettings({

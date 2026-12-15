@@ -1,10 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  CheckSquare,
   Clock,
   Download,
-  Eye,
   Gavel,
   RefreshCw,
   RotateCcw,
@@ -20,6 +18,11 @@ import {
   shortUuid,
 } from '../lib/format';
 import type { LedgerPunishmentItem } from '../lib/types';
+import {
+  GlassCheckbox,
+  GlassSelect,
+  SegmentedControl,
+} from '../components/ui/Controls';
 import { EvidenceGallery } from '../components/ui/EvidenceUploader';
 import { PillButton } from '../components/ui/PillButton';
 import {
@@ -49,12 +52,10 @@ export function PunishmentsPage() {
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState(Date.now());
 
-  // Multi-select bulk operations state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkMode, setBulkMode] = useState<'pardon' | 'duration' | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  // Single Detail / Revoke / Modify modal
   const [modalState, setModalState] = useState<{
     item: LedgerPunishmentItem;
     mode: 'view' | 'pardon' | 'duration';
@@ -64,7 +65,6 @@ export function PunishmentsPage() {
   const [durUnit, setDurUnit] = useState<'minutes' | 'hours' | 'days'>('hours');
   const [submitting, setSubmitting] = useState(false);
 
-  // Live 1-second ticker for active countdown timers
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -101,7 +101,7 @@ export function PunishmentsPage() {
       });
     } catch (err: any) {
       toast({
-        title: 'Could not load punishments ledger',
+        title: 'Could not load sanctions ledger',
         description: err?.message,
         tone: 'error',
       });
@@ -141,14 +141,12 @@ export function PunishmentsPage() {
   const handleExportCsv = () => {
     const source = selectedItems.length > 0 ? selectedItems : items;
     if (source.length === 0) {
-      toast({ title: 'No punishments to export', tone: 'error' });
+      toast({ title: 'No sanctions to export', tone: 'error' });
       return;
     }
     const escapeCsv = (val: unknown) => {
       const str = String(val ?? '');
-      if (/[",\n]/.test(str)) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
+      if (/[",\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
       return str;
     };
     const headers = [
@@ -193,11 +191,11 @@ export function PunishmentsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `orbitalsmp-punishments-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `orbitalsmp-sanctions-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast({
-      title: `Exported ${source.length} punishment(s) to CSV`,
+      title: `Exported ${source.length} sanction(s) to CSV`,
       tone: 'success',
     });
   };
@@ -224,8 +222,8 @@ export function PunishmentsPage() {
             reason:
               modReason.trim() ||
               (bulkMode === 'pardon'
-                ? 'Bulk revoked via Punishments Ledger'
-                : 'Bulk duration update via Punishments Ledger'),
+                ? 'Bulk revoked via Sanctions Ledger'
+                : 'Bulk duration update via Sanctions Ledger'),
             issuerName: user?.minecraftUsername || user?.username || user?.email,
             issuerId: user?.id,
             items: selectedItems.map((it) => ({
@@ -238,8 +236,8 @@ export function PunishmentsPage() {
       toast({
         title:
           bulkMode === 'pardon'
-            ? `Bulk revoked ${res?.updated ?? selectedItems.length} punishment(s)`
-            : `Updated duration on ${res?.updated ?? selectedItems.length} punishment(s)`,
+            ? `Bulk revoked ${res?.updated ?? selectedItems.length} sanction(s)`
+            : `Updated duration on ${res?.updated ?? selectedItems.length} sanction(s)`,
         tone: 'success',
       });
       setBulkMode(null);
@@ -266,13 +264,13 @@ export function PunishmentsPage() {
             method: 'POST',
             body: {
               type: 'MANUAL_PARDON',
-              reason: modReason.trim() || 'Revoked via Punishments Ledger',
+              reason: modReason.trim() || 'Revoked via Sanctions Ledger',
               issuerName: user?.minecraftUsername || user?.username || user?.email,
               issuerId: user?.id,
             },
           },
         );
-        toast({ title: `Revoked punishment #${item.id}` });
+        toast({ title: `Revoked sanction #${item.id}` });
       } else if (mode === 'duration') {
         const mult =
           durUnit === 'minutes'
@@ -288,7 +286,7 @@ export function PunishmentsPage() {
             body: {
               type: 'MANUAL_DURATION_CHANGE',
               effectiveDuration: String(effectiveMs),
-              reason: modReason.trim() || 'Modified duration via Punishments Ledger',
+              reason: modReason.trim() || 'Modified duration via Sanctions Ledger',
               issuerName: user?.minecraftUsername || user?.username || user?.email,
               issuerId: user?.id,
             },
@@ -308,12 +306,31 @@ export function PunishmentsPage() {
   };
 
   return (
-    <div className="space-y-4 animate-panel-in pb-16">
-      {/* Filter & Summary Bar */}
-      <GlassPanel className="p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+    <div className="space-y-3 animate-panel-in">
+      {/* SINGLE-ROW SANCTIONS TOOLBAR */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <SegmentedControl
+          value={statusFilter}
+          onChange={(v) => {
+            setStatusFilter(v);
+            setPage(1);
+          }}
+          items={[
+            { value: 'all', label: 'All', count: summary.total ?? 0 },
+            {
+              value: 'active',
+              label: 'Active',
+              count: summary.active ?? 0,
+              dotColor: 'bg-red-400',
+            },
+            { value: 'expired', label: 'Expired', count: summary.expired ?? 0 },
+            { value: 'pardoned', label: 'Revoked', count: summary.pardoned ?? 0 },
+          ]}
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
             <input
               type="text"
               value={search}
@@ -321,151 +338,181 @@ export function PunishmentsPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search punishment #ID, player, UUID, reason, or staff issuer…"
-              className="w-full rounded-full glass-input pl-10 pr-4 py-2 text-xs sm:text-sm"
+              placeholder="Search #ID, player, reason, issuer…"
+              className="h-8 w-48 sm:w-60 rounded-lg glass-input pl-8 pr-3 text-xs"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={enfFilter}
-              onChange={(e) => {
-                setEnfFilter(e.target.value);
-                setPage(1);
-              }}
-              className="rounded-full glass-input px-3.5 py-2 text-xs bg-[#12161f]"
-            >
-              <option value="all">All Sanctions ({summary.total ?? 0})</option>
-              <option value="ban">Bans ({summary.bans ?? 0})</option>
-              <option value="mute">Mutes ({summary.mutes ?? 0})</option>
-              <option value="blacklist">Blacklists ({summary.blacklists ?? 0})</option>
-              <option value="kick">Kicks ({summary.kicks ?? 0})</option>
-            </select>
+          <GlassSelect
+            size="sm"
+            value={enfFilter}
+            onChange={(v) => {
+              setEnfFilter(v);
+              setPage(1);
+            }}
+            menuMinWidth={168}
+            options={[
+              {
+                value: 'all',
+                label: 'All Sanctions',
+                badge: String(summary.total ?? 0),
+              },
+              { value: 'ban', label: 'Bans', badge: String(summary.bans ?? 0) },
+              { value: 'mute', label: 'Mutes', badge: String(summary.mutes ?? 0) },
+              {
+                value: 'blacklist',
+                label: 'Blacklists',
+                badge: String(summary.blacklists ?? 0),
+              },
+              { value: 'kick', label: 'Kicks', badge: String(summary.kicks ?? 0) },
+            ]}
+          />
 
-            <select
-              value={catFilter}
-              onChange={(e) => {
-                setCatFilter(e.target.value);
-                setPage(1);
-              }}
-              className="rounded-full glass-input px-3.5 py-2 text-xs bg-[#12161f]"
-            >
-              <option value="all">All Categories</option>
-              <option value="Administrative">Administrative</option>
-              <option value="Social">Social</option>
-              <option value="Gameplay">Gameplay</option>
-            </select>
+          <GlassSelect
+            size="sm"
+            value={catFilter}
+            onChange={(v) => {
+              setCatFilter(v);
+              setPage(1);
+            }}
+            menuMinWidth={154}
+            options={[
+              { value: 'all', label: 'All Categories' },
+              { value: 'Social', label: 'Social' },
+              { value: 'Gameplay', label: 'Gameplay' },
+              { value: 'Administrative', label: 'Administrative' },
+            ]}
+          />
 
-            <PillButton
-              variant="ghost"
-              size="sm"
-              onClick={handleExportCsv}
-              icon={<Download className="h-3.5 w-3.5" />}
-            >
-              {selectedItems.length > 0
-                ? `Export CSV (${selectedItems.length})`
-                : 'Export CSV'}
-            </PillButton>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg glass-control px-2.5 text-xs text-[#c8ceda] hover:text-white cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>
+              {selectedItems.length > 0 ? `CSV (${selectedItems.length})` : 'CSV'}
+            </span>
+          </button>
 
-            <PillButton
-              variant="ghost"
-              size="sm"
-              onClick={loadLedger}
-              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
-            >
-              Refresh
-            </PillButton>
-          </div>
+          <button
+            type="button"
+            onClick={loadLedger}
+            title="Refresh ledger"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg glass-control text-[#98a0b3] hover:text-white cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
+      </div>
 
-        {/* Status Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto">
-          {[
-            { id: 'all', label: `All (${summary.total ?? 0})` },
-            { id: 'active', label: `Active (${summary.active ?? 0})` },
-            { id: 'expired', label: `Expired (${summary.expired ?? 0})` },
-            { id: 'pardoned', label: `Revoked / Pardoned (${summary.pardoned ?? 0})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setStatusFilter(tab.id);
-                setPage(1);
-              }}
-              className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
-                statusFilter === tab.id
-                  ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/40'
-                  : 'bg-white/[0.03] text-[#a1a8b8] border border-white/[0.07] hover:bg-white/[0.06] hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </GlassPanel>
-
-      {/* Punishments Ledger Table */}
+      {/* SANCTIONS LEDGER TABLE */}
       <GlassPanel className="overflow-hidden">
+        {/* Docked Bulk Bar (centered cleanly inside the ledger pane when rows are checked) */}
+        {selectedItems.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-400/25 bg-indigo-500/[0.08] px-5 py-2.5 text-xs">
+            <span className="font-medium text-white">
+              <strong className="font-mono text-indigo-300">
+                {selectedItems.length}
+              </strong>{' '}
+              sanction(s) selected
+            </span>
+            <div className="flex items-center gap-2">
+              <PillButton
+                variant="success"
+                size="xs"
+                icon={<RotateCcw className="h-3 w-3" />}
+                onClick={() => {
+                  setModReason('');
+                  setBulkMode('pardon');
+                }}
+              >
+                Bulk Revoke
+              </PillButton>
+              <PillButton
+                variant="ghost"
+                size="xs"
+                icon={<Clock className="h-3 w-3" />}
+                onClick={() => {
+                  setModReason('');
+                  setBulkMode('duration');
+                }}
+              >
+                Set Duration
+              </PillButton>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="rounded-md p-1 text-[#98a0b3] hover:text-white cursor-pointer"
+                title="Clear selection"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {loading && items.length === 0 ? (
-          <div className="py-16 text-center text-xs text-[#6c7486]">
+          <div className="py-16 text-center text-xs text-[#636b7d]">
             Loading sanctions ledger…
           </div>
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Gavel className="h-5 w-5" />}
-            title="No punishments match current filters"
-            description="Issued bans, mutes, kicks, warnings, and blacklists appear in this ledger."
+            title="No sanctions match current filters"
+            description="Issued bans, mutes, kicks, warnings, and blacklists appear here."
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-[#6c7486]">
-                  <th className="py-3 pl-5 pr-2 w-10">
-                    <input
-                      type="checkbox"
+                <tr className="border-b border-white/[0.065] text-[11px] font-medium uppercase tracking-[0.05em] text-[#636b7d]">
+                  <th className="py-2.5 pl-5 pr-2 w-9">
+                    <GlassCheckbox
                       checked={items.length > 0 && selectedIds.size === items.length}
+                      indeterminate={
+                        selectedIds.size > 0 && selectedIds.size < items.length
+                      }
                       onChange={toggleSelectAllOnPage}
-                      aria-label="Select all punishments on page"
-                      className="rounded accent-indigo-500 cursor-pointer"
+                      ariaLabel="Select all sanctions on page"
                     />
                   </th>
-                  <th className="py-3 px-3">ID & Sanction</th>
-                  <th className="py-3 px-3">Player</th>
-                  <th className="py-3 px-3">Status & Countdown</th>
-                  <th className="py-3 px-3 hidden lg:table-cell">Reason</th>
-                  <th className="py-3 px-3 hidden md:table-cell">Issued By</th>
-                  <th className="py-3 pl-3 pr-5 text-right">Actions</th>
+                  <th className="py-2.5 px-3">Sanction</th>
+                  <th className="py-2.5 px-3">Player</th>
+                  <th className="py-2.5 px-3">Status & Duration</th>
+                  <th className="py-2.5 px-3 hidden lg:table-cell">Reason</th>
+                  <th className="py-2.5 px-3 hidden md:table-cell">Issued By</th>
+                  <th className="py-2.5 pl-3 pr-5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.05] text-xs">
+              <tbody className="divide-y divide-white/[0.045] text-xs">
                 {items.map((p) => {
                   const isActive =
-                    p.lifecycleStatus === 'active' || p.lifecycleStatus === 'unstarted';
+                    p.lifecycleStatus === 'active' ||
+                    p.lifecycleStatus === 'unstarted';
                   const checked = selectedIds.has(p.id);
                   return (
                     <tr
                       key={p.id}
-                      className={`transition-colors ${
-                        checked ? 'bg-indigo-500/[0.08]' : 'hover:bg-white/[0.03]'
+                      onClick={() => setModalState({ item: p, mode: 'view' })}
+                      className={`transition-colors cursor-pointer ${
+                        checked ? 'bg-indigo-500/[0.07]' : 'hover:bg-white/[0.028]'
                       }`}
                     >
-                      <td className="py-3 pl-5 pr-2">
-                        <input
-                          type="checkbox"
+                      <td
+                        className="py-2.5 pl-5 pr-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <GlassCheckbox
                           checked={checked}
                           onChange={() => toggleSelectOne(p.id)}
-                          aria-label={`Select punishment #${p.id}`}
-                          className="rounded accent-indigo-500 cursor-pointer"
+                          ariaLabel={`Select sanction #${p.id}`}
                         />
                       </td>
 
-                      <td className="py-3 px-3">
+                      {/* Non-wrapping Sanction + ID */}
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-white">
-                            {p.typeName}
-                          </span>
                           <StatusPill
                             tone={
                               p.enforcementCategory === 'BAN' ||
@@ -478,18 +525,24 @@ export function PunishmentsPage() {
                           >
                             {p.enforcementCategory || p.category}
                           </StatusPill>
+                          <span className="text-[13px] font-medium text-[#f4f5f7]">
+                            {p.typeName}
+                          </span>
                           {p.aiGenerated && (
                             <span title="Issued via AI Triage">
-                              <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                              <Sparkles className="h-3 w-3 text-indigo-400" />
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-[#6c7486]">
-                          #{p.id} · {p.durationFormatted}
+                        <div className="mt-0.5 font-mono text-[10.5px] text-[#636b7d]">
+                          #{p.id}
                         </div>
                       </td>
 
-                      <td className="py-3 px-3">
+                      <td
+                        className="py-2.5 px-3 whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => openInspector(p.playerUuid, 'history')}
@@ -498,49 +551,55 @@ export function PunishmentsPage() {
                           <McAvatar
                             uuid={p.playerUuid}
                             username={p.playerUsername}
-                            size={30}
+                            size={28}
                           />
                           <div>
-                            <div className="font-semibold text-white">
+                            <div className="text-[13px] font-medium text-[#f4f5f7]">
                               {p.playerUsername}
                             </div>
-                            <div className="font-mono text-[10px] text-[#6c7486]">
+                            <div className="font-mono text-[10.5px] text-[#636b7d]">
                               {shortUuid(p.playerUuid)}
                             </div>
                           </div>
                         </button>
                       </td>
 
-                      <td className="py-3 px-3">
+                      {/* Single crisp Status + Countdown (no duplicated "Permanent" text!) */}
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         {p.lifecycleStatus === 'pardoned' ? (
-                          <div>
+                          <div className="flex items-center gap-2">
                             <StatusPill tone="neutral">Revoked</StatusPill>
                             {p.pardonedBy && (
-                              <div className="mt-0.5 font-mono text-[10px] text-[#6c7486]">
+                              <span className="font-mono text-[10.5px] text-[#636b7d]">
                                 by {p.pardonedBy}
-                              </div>
+                              </span>
                             )}
                           </div>
                         ) : isActive ? (
-                          <div>
+                          <div className="flex items-center gap-2">
                             <StatusPill tone="crimson" dot pulse>
                               Active
                             </StatusPill>
-                            <div className="mt-0.5 font-mono text-[11px] text-amber-300 tabular-nums">
+                            <span className="font-mono text-[11px] text-amber-300 tabular-nums">
                               {p.permanent || !p.expiresAt
                                 ? 'Permanent'
                                 : formatCountdown(p.expiresAt, nowMs)}
-                            </div>
+                            </span>
                           </div>
                         ) : p.lifecycleStatus === 'instant' ? (
                           <StatusPill tone="blue">Instant Kick</StatusPill>
                         ) : (
-                          <StatusPill tone="emerald">Expired</StatusPill>
+                          <div className="flex items-center gap-2">
+                            <StatusPill tone="emerald">Expired</StatusPill>
+                            <span className="font-mono text-[10.5px] text-[#636b7d]">
+                              {p.durationFormatted}
+                            </span>
+                          </div>
                         )}
                       </td>
 
-                      <td className="py-3 px-3 hidden lg:table-cell max-w-xs">
-                        <p className="truncate text-[#d6dbe6]">{p.reason}</p>
+                      <td className="py-2.5 px-3 hidden lg:table-cell max-w-xs">
+                        <p className="truncate text-[#c8ceda]">{p.reason}</p>
                         {p.evidence.length > 0 && (
                           <span className="font-mono text-[10px] text-indigo-300">
                             {p.evidence.length} proof item(s)
@@ -548,50 +607,44 @@ export function PunishmentsPage() {
                         )}
                       </td>
 
-                      <td className="py-3 px-3 hidden md:table-cell font-mono text-[11px] text-[#a1a8b8]">
+                      <td className="py-2.5 px-3 hidden md:table-cell whitespace-nowrap font-mono text-[11px] text-[#98a0b3]">
                         <div>{p.issuerName}</div>
-                        <div className="text-[10px] text-[#6c7486]">
+                        <div className="text-[10px] text-[#636b7d]">
                           {formatTimestamp(p.issuedAt)}
                         </div>
                       </td>
 
-                      <td className="py-3 pl-3 pr-5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <PillButton
-                            variant="ghost"
-                            size="xs"
-                            icon={<Eye className="h-3 w-3" />}
-                            onClick={() => setModalState({ item: p, mode: 'view' })}
-                          >
-                            Details
-                          </PillButton>
-                          {isActive && (
-                            <>
-                              <PillButton
-                                variant="ghost"
-                                size="xs"
-                                icon={<Clock className="h-3 w-3" />}
-                                onClick={() => {
-                                  setModReason('');
-                                  setModalState({ item: p, mode: 'duration' });
-                                }}
-                              >
-                                Modify
-                              </PillButton>
-                              <PillButton
-                                variant="success"
-                                size="xs"
-                                icon={<RotateCcw className="h-3 w-3" />}
-                                onClick={() => {
-                                  setModReason('');
-                                  setModalState({ item: p, mode: 'pardon' });
-                                }}
-                              >
-                                Revoke
-                              </PillButton>
-                            </>
-                          )}
-                        </div>
+                      <td
+                        className="py-2.5 pl-3 pr-5 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {isActive ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModReason('');
+                                setModalState({ item: p, mode: 'duration' });
+                              }}
+                              className="rounded-lg glass-control px-2 py-1 text-[11px] text-[#c8ceda] hover:text-white cursor-pointer"
+                            >
+                              Duration
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModReason('');
+                                setModalState({ item: p, mode: 'pardon' });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/22 bg-emerald-500/[0.08] px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>Revoke</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[#636b7d]">Inspect →</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -602,18 +655,18 @@ export function PunishmentsPage() {
         )}
 
         {total > 50 && (
-          <div className="flex items-center justify-between border-t border-white/[0.07] px-5 py-3 text-xs text-[#6c7486]">
+          <div className="flex items-center justify-between border-t border-white/[0.065] px-5 py-2.5 text-xs text-[#636b7d]">
             <span className="font-mono">
-              Showing {(page - 1) * 50 + 1}–{Math.min(page * 50, total)} of {total}
+              {(page - 1) * 50 + 1}–{Math.min(page * 50, total)} of {total}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <PillButton
                 variant="ghost"
                 size="xs"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
-                Previous
+                Prev
               </PillButton>
               <PillButton
                 variant="ghost"
@@ -628,71 +681,16 @@ export function PunishmentsPage() {
         )}
       </GlassPanel>
 
-      {/* Floating Liner-style Glass Bulk Action Bar */}
-      {selectedItems.length > 0 && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 glass-surface-elevated rounded-full border border-indigo-400/35 px-4 py-2.5 shadow-2xl flex flex-wrap items-center gap-2.5 animate-panel-in">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-white pr-1">
-            <CheckSquare className="h-3.5 w-3.5 text-indigo-400" />
-            <span className="font-mono font-bold text-indigo-300">
-              {selectedItems.length}
-            </span>
-            <span>selected</span>
-          </div>
-
-          <PillButton
-            variant="success"
-            size="xs"
-            icon={<RotateCcw className="h-3 w-3" />}
-            onClick={() => {
-              setModReason('');
-              setBulkMode('pardon');
-            }}
-          >
-            Bulk Revoke / Pardon
-          </PillButton>
-
-          <PillButton
-            variant="indigo"
-            size="xs"
-            icon={<Clock className="h-3 w-3" />}
-            onClick={() => {
-              setModReason('');
-              setBulkMode('duration');
-            }}
-          >
-            Bulk Set Duration
-          </PillButton>
-
-          <PillButton
-            variant="ghost"
-            size="xs"
-            icon={<Download className="h-3 w-3" />}
-            onClick={handleExportCsv}
-          >
-            Export CSV
-          </PillButton>
-
-          <button
-            type="button"
-            onClick={() => setSelectedIds(new Set())}
-            className="rounded-full p-1 text-[#a1a8b8] hover:bg-white/[0.08] hover:text-white cursor-pointer"
-            title="Clear selection"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Bulk Revoke / Bulk Duration Modal */}
       <Modal
         open={Boolean(bulkMode)}
         onClose={() => setBulkMode(null)}
         title={
           bulkMode === 'pardon'
-            ? `Bulk Revoke ${selectedItems.length} Punishment(s)`
+            ? `Bulk Revoke ${selectedItems.length} Sanction(s)`
             : `Bulk Update Duration (${selectedItems.length} Selected)`
         }
-        subtitle="Changes sync immediately to connected Purpur / Velocity servers over realtime WebSockets."
+        subtitle="Syncs immediately to connected Minecraft servers over WebSockets."
         footer={
           <>
             <PillButton variant="ghost" size="sm" onClick={() => setBulkMode(null)}>
@@ -713,8 +711,8 @@ export function PunishmentsPage() {
           {bulkMode === 'duration' && (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">
-                  New Effective Duration
+                <label className="block text-xs text-[#98a0b3] mb-1">
+                  Effective Duration
                 </label>
                 <input
                   type="number"
@@ -725,21 +723,22 @@ export function PunishmentsPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">Unit</label>
-                <select
+                <label className="block text-xs text-[#98a0b3] mb-1">Unit</label>
+                <GlassSelect
                   value={durUnit}
-                  onChange={(e) => setDurUnit(e.target.value as any)}
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
-                >
-                  <option value="minutes">minutes</option>
-                  <option value="hours">hours</option>
-                  <option value="days">days</option>
-                </select>
+                  onChange={(v) => setDurUnit(v as any)}
+                  className="w-full"
+                  options={[
+                    { value: 'minutes', label: 'minutes' },
+                    { value: 'hours', label: 'hours' },
+                    { value: 'days', label: 'days' },
+                  ]}
+                />
               </div>
             </div>
           )}
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">
+            <label className="block text-xs text-[#98a0b3] mb-1">
               Audit Trail Reason
             </label>
             <textarea
@@ -759,10 +758,10 @@ export function PunishmentsPage() {
         onClose={() => setModalState(null)}
         title={
           modalState?.mode === 'pardon'
-            ? `Revoke Punishment #${modalState.item.id}`
+            ? `Revoke Sanction #${modalState.item.id}`
             : modalState?.mode === 'duration'
               ? `Modify Duration · #${modalState.item.id}`
-              : `Punishment #${modalState?.item.id} · ${modalState?.item.typeName}`
+              : `Sanction #${modalState?.item.id} · ${modalState?.item.typeName}`
         }
         subtitle={
           modalState
@@ -781,14 +780,14 @@ export function PunishmentsPage() {
                   openInspector(u, 'history');
                 }}
               >
-                Open Player Inspector
+                Open Player Profile
               </PillButton>
               <PillButton
                 variant="primary"
                 size="sm"
                 onClick={() => setModalState(null)}
               >
-                Close
+                Done
               </PillButton>
             </>
           ) : (
@@ -809,49 +808,49 @@ export function PunishmentsPage() {
         }
       >
         {modalState?.mode === 'view' ? (
-          <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-xl bg-white/[0.03] p-3">
-                <div className="text-[#6c7486]">Issued By</div>
+          <div className="space-y-3.5 text-xs">
+            <div className="grid grid-cols-2 hairline-matrix rounded-xl overflow-hidden border border-white/[0.07]">
+              <div className="hairline-cell p-3">
+                <div className="text-[#636b7d]">Issued By</div>
                 <div className="mt-0.5 font-semibold text-white">
                   {modalState.item.issuerName}
                 </div>
-                <div className="font-mono text-[11px] text-[#6c7486]">
+                <div className="font-mono text-[10.5px] text-[#636b7d]">
                   {formatTimestamp(modalState.item.issuedAt)}
                 </div>
               </div>
-              <div className="rounded-xl bg-white/[0.03] p-3">
-                <div className="text-[#6c7486]">Duration & Points</div>
+              <div className="hairline-cell p-3">
+                <div className="text-[#636b7d]">Duration & Points</div>
                 <div className="mt-0.5 font-mono font-semibold text-white">
                   {modalState.item.durationFormatted} · {modalState.item.points} pts
                 </div>
-                <div className="text-[11px] text-[#6c7486] capitalize">
+                <div className="text-[10.5px] text-[#636b7d] capitalize">
                   Severity: {modalState.item.severity || 'regular'}
                 </div>
               </div>
             </div>
 
-            <div className="rounded-xl bg-white/[0.03] p-3">
-              <div className="text-[#6c7486] mb-1">Reason</div>
+            <div className="rounded-xl glass-well p-3">
+              <div className="text-[#636b7d] mb-1">Reason</div>
               <div className="text-white">{modalState.item.reason}</div>
             </div>
 
             {modalState.item.evidence.length > 0 && (
-              <div className="rounded-xl bg-white/[0.03] p-3 space-y-2">
+              <div className="rounded-xl glass-well p-3 space-y-2">
                 <div className="font-semibold text-white">
-                  Evidence & Proof ({modalState.item.evidence.length})
+                  Attached Proof ({modalState.item.evidence.length})
                 </div>
                 <EvidenceGallery items={modalState.item.evidence} />
               </div>
             )}
 
             {modalState.item.modifications.length > 0 && (
-              <div className="rounded-xl bg-white/[0.03] p-3 space-y-1.5">
-                <div className="font-semibold text-white">Modification Audit Trail</div>
+              <div className="rounded-xl glass-well p-3 space-y-1.5">
+                <div className="font-semibold text-white">Audit Trail</div>
                 {modalState.item.modifications.map((m) => (
                   <div
                     key={m.id}
-                    className="flex items-center justify-between font-mono text-[11px] text-[#a1a8b8]"
+                    className="flex items-center justify-between font-mono text-[11px] text-[#98a0b3]"
                   >
                     <span>
                       {m.type} · {m.reason}
@@ -867,8 +866,8 @@ export function PunishmentsPage() {
             {modalState?.mode === 'duration' && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">
-                    New Effective Duration
+                  <label className="block text-xs text-[#98a0b3] mb-1">
+                    Effective Duration
                   </label>
                   <input
                     type="number"
@@ -879,21 +878,22 @@ export function PunishmentsPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[#a1a8b8] mb-1">Unit</label>
-                  <select
+                  <label className="block text-xs text-[#98a0b3] mb-1">Unit</label>
+                  <GlassSelect
                     value={durUnit}
-                    onChange={(e) => setDurUnit(e.target.value as any)}
-                    className="w-full rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
-                  >
-                    <option value="minutes">minutes</option>
-                    <option value="hours">hours</option>
-                    <option value="days">days</option>
-                  </select>
+                    onChange={(v) => setDurUnit(v as any)}
+                    className="w-full"
+                    options={[
+                      { value: 'minutes', label: 'minutes' },
+                      { value: 'hours', label: 'hours' },
+                      { value: 'days', label: 'days' },
+                    ]}
+                  />
                 </div>
               </div>
             )}
             <div>
-              <label className="block text-xs text-[#a1a8b8] mb-1">
+              <label className="block text-xs text-[#98a0b3] mb-1">
                 Audit Reason
               </label>
               <textarea
