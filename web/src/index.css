@@ -1,40 +1,54 @@
 @import "tailwindcss";
 
 :root {
-  --canvas: #0c0f14;
+  --canvas: #090b10;
+  --stage: #0e1118;
   --surface: #12161f;
-  --surface-elevated: #171c27;
-  --glass-bg: rgba(255, 255, 255, 0.032);
-  --glass-bg-hover: rgba(255, 255, 255, 0.052);
-  --glass-border: rgba(255, 255, 255, 0.08);
+  --surface-elevated: #161b26;
+  --glass-border: rgba(255, 255, 255, 0.075);
   --glass-border-strong: rgba(255, 255, 255, 0.14);
   --ink: #f4f5f7;
-  --ink-secondary: #a1a8b8;
-  --ink-muted: #6c7486;
+  --ink-body: #e6e9ef;
+  --ink-secondary: #98a0b3;
+  --ink-muted: #636b7d;
   --emerald: #22c55e;
   --crimson: #ef4444;
   --amber: #f59e0b;
   --indigo: #4f46e5;
   --blue: #2563eb;
+  --ease-craft: cubic-bezier(0.22, 1, 0.36, 1);
+  --focus-ring-indigo: 0 0 0 2px rgba(9, 11, 16, 0.92), 0 0 0 4px rgba(99, 102, 241, 0.42);
   color-scheme: dark;
 }
 
-* {
-  box-sizing: border-box;
-  border-color: var(--glass-border);
-}
+/* CRITICAL: Keep base resets inside @layer base so Tailwind v4 @layer utilities (border-transparent, etc.) always win */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    box-sizing: border-box;
+    border-color: var(--glass-border);
+  }
 
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-  background-color: var(--canvas);
-  color: var(--ink);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  letter-spacing: -0.015em;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--canvas);
+    color: var(--ink-body);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-optical-sizing: auto;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    letter-spacing: -0.014em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  textarea {
+    resize: none;
+  }
 }
 
 .font-mono,
@@ -50,66 +64,101 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-/* Atmospheric Liner + Candel canvas mesh */
+/* ============================================================================
+   CANDEL + LINER SPATIAL ARCHITECTURE ("GLASS, NOT BOXES")
+   ============================================================================ */
 .workstation-mesh {
-  background-color: #0c0f14;
+  background-color: var(--canvas);
   background-image:
-    radial-gradient(ellipse 85% 42% at 50% -12%, rgba(79, 70, 229, 0.14), transparent 70%),
-    radial-gradient(ellipse 50% 35% at 88% 8%, rgba(37, 99, 235, 0.07), transparent 65%),
-    radial-gradient(ellipse 45% 30% at 10% 92%, rgba(34, 197, 94, 0.04), transparent 65%);
+    linear-gradient(to bottom, rgba(79, 70, 229, 0.065) 0%, rgba(79, 70, 229, 0.018) 220px, transparent 420px),
+    radial-gradient(ellipse 75% 40% at 50% -10%, rgba(99, 102, 241, 0.11), transparent 70%);
 }
 
-/* Liner "Glass, Not Boxes" surfaces */
+/* Tier 1: Calm Top-Level Workspace Stage / Pane (Optical 1px ring + top catchlight, zero muddy shadow) */
 .glass-surface {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(16, 20, 28, 0.72);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.065),
-    0 12px 36px -16px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.055);
 }
 
+/* Tier 2: Quiet Borderless Recessed Well (for grouping inside a pane without nested borders) */
+.glass-well {
+  background: rgba(255, 255, 255, 0.026);
+  border: 0;
+}
+
+/* Candel 1px Hairline Matrix (eliminates double borders & outer gutters across KPI / stat cells) */
+.hairline-matrix {
+  background-color: rgba(255, 255, 255, 0.065);
+  gap: 1px;
+}
+
+.hairline-cell {
+  background-color: #0f131b;
+}
+
+/* Tier 3: Floating Overlays (Modals, Drawers, Cmd+K, GlassSelect Popovers) */
 .glass-surface-elevated {
-  background: rgba(18, 22, 31, 0.84);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(17, 21, 30, 0.91);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
-    0 24px 64px -16px rgba(0, 0, 0, 0.72);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
+    0 24px 64px -12px rgba(0, 0, 0, 0.78),
+    0 4px 16px -2px rgba(0, 0, 0, 0.45);
 }
 
-.glass-rail {
-  background: rgba(16, 20, 28, 0.72);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+.glass-floating {
+  background: rgba(16, 20, 29, 0.93);
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.105);
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.06),
-    0 16px 40px -16px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
+    0 18px 44px -10px rgba(0, 0, 0, 0.8),
+    0 4px 12px -2px rgba(0, 0, 0, 0.48);
 }
 
-.glass-input {
+/* Inputs & Interactive Form Controls */
+.glass-input,
+.glass-control {
   background: rgba(255, 255, 255, 0.032);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  color: #f4f5f7;
-  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  transition:
+    background-color 0.16s var(--ease-craft),
+    border-color 0.16s var(--ease-craft),
+    box-shadow 0.16s var(--ease-craft),
+    color 0.16s ease;
 }
 
 .glass-input::placeholder {
-  color: #6c7486;
+  color: var(--ink-muted);
 }
 
-.glass-input:focus {
-  outline: none;
+.glass-control:hover:not(:disabled):not([data-disabled="true"]),
+.glass-input:hover:not(:disabled):not(:focus) {
   background: rgba(255, 255, 255, 0.048);
-  border-color: rgba(99, 102, 241, 0.55);
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.glass-input:focus,
+.glass-control:focus-visible,
+.glass-control[data-open="true"] {
+  outline: none;
+  background: rgba(255, 255, 255, 0.052);
+  border-color: rgba(99, 102, 241, 0.52);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 0 0 3px rgba(79, 70, 229, 0.15);
 }
 
 /* ============================================================================
-   REFERENCE A: CANDEL SIGNATURE PILL BUTTONS (CURSOR-ORIGIN RADIAL LIQUID FILL)
+   REFERENCE A: CANDEL V3 SIGNATURE PILL BUTTONS (ZERO-BLEED CURSOR LIQUID FILL)
    ============================================================================ */
 .candel-btn {
   position: relative;
@@ -118,19 +167,23 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45rem;
-  border-radius: 999px;
+  border-radius: 9999px;
+  border: none;
   font-weight: 500;
   letter-spacing: -0.015em;
+  line-height: 1;
   user-select: none;
   cursor: pointer;
   white-space: nowrap;
   transition:
-    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.22s ease,
-    border-color 0.22s ease,
-    box-shadow 0.22s ease,
-    background-color 0.16s ease 0.16s;
+    transform 0.14s var(--ease-craft),
+    color 0.24s var(--ease-craft),
+    box-shadow 0.24s var(--ease-craft);
+}
+
+.candel-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring-indigo);
 }
 
 .candel-btn:active:not(:disabled) {
@@ -138,117 +191,171 @@ kbd {
 }
 
 .candel-btn:disabled {
-  opacity: 0.46;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
+/* Cursor-origin 260% radial liquid wave */
 .candel-btn::before {
   content: "";
   position: absolute;
   left: var(--x, 50%);
   top: var(--y, 50%);
   width: 260%;
-  aspect-ratio: 1;
+  aspect-ratio: 1 / 1;
   border-radius: 50%;
   background: var(--btn-fill, #4f46e5);
   transform: translate(-50%, -50%) scale(0);
   transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: -1;
+  z-index: 0;
   pointer-events: none;
+  will-change: transform;
+}
+
+/* Optical inset 1px outline + top specular rim (zero border-bleed seam!) */
+.candel-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px var(--btn-ring, rgba(255, 255, 255, 0.10)),
+    inset 0 1px 0 0 var(--btn-specular, rgba(255, 255, 255, 0.08));
+  z-index: 2;
+  pointer-events: none;
+  transition: box-shadow 0.24s var(--ease-craft);
 }
 
 .candel-btn:hover:not(:disabled)::before {
   transform: translate(-50%, -50%) scale(1);
 }
 
-/* Primary: Crisp White pill -> Electric Indigo liquid fill (exact Candel hero feel) */
+/* Primary: Crisp Alabaster White -> Electric Indigo radial fill (exact Candel dark-mode hero) */
 .candel-btn-primary {
   background-color: #f4f5f7;
-  color: #0c0f14;
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  color: #090d16;
   --btn-fill: #4f46e5;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  --btn-ring: rgba(255, 255, 255, 0.92);
+  --btn-specular: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.45);
 }
 .candel-btn-primary:hover:not(:disabled) {
-  background-color: #4f46e5;
   color: #ffffff;
-  border-color: #6366f1;
-  box-shadow: 0 0 22px -4px rgba(79, 70, 229, 0.55);
+  --btn-ring: #6366f1;
+  --btn-specular: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 6px 22px -4px rgba(79, 70, 229, 0.55);
 }
 
-/* Indigo: Electric Indigo base -> Crisp White inverted liquid fill */
+/* Indigo: Electric Indigo -> Crisp White inverted radial fill */
 .candel-btn-indigo {
   background-color: #4f46e5;
   color: #ffffff;
-  border: 1px solid rgba(129, 140, 248, 0.45);
   --btn-fill: #f4f5f7;
-  box-shadow: 0 2px 14px -3px rgba(79, 70, 229, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --btn-ring: rgba(129, 140, 248, 0.45);
+  --btn-specular: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 4px 16px -4px rgba(79, 70, 229, 0.45);
 }
 .candel-btn-indigo:hover:not(:disabled) {
-  background-color: #f4f5f7;
-  color: #0c0f14;
-  border-color: #ffffff;
+  color: #090d16;
+  --btn-ring: #ffffff;
+  --btn-specular: rgba(255, 255, 255, 0.85);
 }
 
-/* Ghost / Glass: Hairline frosted glass -> subtle luminous fill */
+/* Ghost: Whisper-quiet dark frosted glass */
 .candel-btn-ghost {
-  background-color: rgba(255, 255, 255, 0.035);
-  color: #d6dbe6;
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  --btn-fill: rgba(255, 255, 255, 0.11);
+  background-color: rgba(255, 255, 255, 0.03);
+  color: #c8ceda;
+  --btn-fill: rgba(255, 255, 255, 0.08);
+  --btn-ring: rgba(255, 255, 255, 0.08);
+  --btn-specular: rgba(255, 255, 255, 0.05);
 }
 .candel-btn-ghost:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.11);
   color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.18);
+  --btn-ring: rgba(255, 255, 255, 0.16);
 }
 
-/* Danger: Subtle crimson tint -> Full #ef4444 crimson liquid fill */
+/* Quiet: Borderless at rest, subtle capsule on hover */
+.candel-btn-quiet {
+  background-color: transparent;
+  color: #98a0b3;
+  --btn-fill: rgba(255, 255, 255, 0.065);
+  --btn-ring: transparent;
+  --btn-specular: transparent;
+}
+.candel-btn-quiet:hover:not(:disabled) {
+  color: #f4f5f7;
+}
+
+/* Danger: Restrained crimson tint -> #ef4444 liquid sweep */
 .candel-btn-danger {
-  background-color: rgba(239, 68, 68, 0.11);
+  background-color: rgba(239, 68, 68, 0.075);
   color: #fca5a5;
-  border: 1px solid rgba(239, 68, 68, 0.28);
   --btn-fill: #ef4444;
+  --btn-ring: rgba(239, 68, 68, 0.22);
+  --btn-specular: rgba(255, 255, 255, 0.06);
 }
 .candel-btn-danger:hover:not(:disabled) {
-  background-color: #ef4444;
   color: #ffffff;
-  border-color: #f87171;
-  box-shadow: 0 0 20px -4px rgba(239, 68, 68, 0.55);
+  --btn-ring: #f87171;
+  box-shadow: 0 6px 20px -5px rgba(239, 68, 68, 0.5);
 }
 
-/* Success: Subtle emerald tint -> Full #22c55e emerald liquid fill */
+/* Success: Restrained emerald tint -> #22c55e liquid sweep */
 .candel-btn-success {
-  background-color: rgba(34, 197, 94, 0.11);
+  background-color: rgba(34, 197, 94, 0.075);
   color: #86efac;
-  border: 1px solid rgba(34, 197, 94, 0.28);
   --btn-fill: #22c55e;
+  --btn-ring: rgba(34, 197, 94, 0.22);
+  --btn-specular: rgba(255, 255, 255, 0.06);
 }
 .candel-btn-success:hover:not(:disabled) {
-  background-color: #22c55e;
-  color: #06210f;
-  border-color: #4ade80;
-  box-shadow: 0 0 20px -4px rgba(34, 197, 94, 0.5);
+  color: #04180b;
+  --btn-ring: #4ade80;
+  box-shadow: 0 6px 20px -5px rgba(34, 197, 94, 0.45);
 }
 
-/* Amber: Subtle amber tint -> Full #f59e0b amber liquid fill */
+/* Amber: Restrained amber tint -> #f59e0b liquid sweep */
 .candel-btn-amber {
-  background-color: rgba(245, 158, 11, 0.11);
+  background-color: rgba(245, 158, 11, 0.075);
   color: #fcd34d;
-  border: 1px solid rgba(245, 158, 11, 0.28);
   --btn-fill: #f59e0b;
+  --btn-ring: rgba(245, 158, 11, 0.22);
+  --btn-specular: rgba(255, 255, 255, 0.06);
 }
 .candel-btn-amber:hover:not(:disabled) {
-  background-color: #f59e0b;
-  color: #1f1300;
-  border-color: #fbbf24;
+  color: #1c1000;
+  --btn-ring: #fbbf24;
 }
 
-/* Calm short spring transitions */
+/* ============================================================================
+   CALM SPATIAL TRANSITIONS & SCROLLBARS
+   ============================================================================ */
 @keyframes panelFadeIn {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.995);
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -256,37 +363,36 @@ kbd {
   }
 }
 
-@keyframes slideInRight {
-  from {
-    opacity: 0;
-    transform: translateX(22px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
 .animate-panel-in {
-  animation: panelFadeIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: panelFadeIn 0.18s var(--ease-craft) both;
 }
 
 .animate-slide-in-right {
-  animation: slideInRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: slideInRight 0.24s var(--ease-craft) both;
 }
 
-/* Custom slim dark scrollbars */
+.animate-popover-in {
+  animation: popoverIn 0.15s var(--ease-craft) both;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.09);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.18);
 }

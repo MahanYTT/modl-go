@@ -23,7 +23,7 @@ function WorkstationRouter() {
           <Shield className="h-5 w-5 text-indigo-300" />
         </div>
         <span className="font-mono text-xs text-[#6c7486]">
-          Initializing Modl Workstation…
+          Initializing OrbitalSMP…
         </span>
       </div>
     );

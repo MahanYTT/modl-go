@@ -68,7 +68,7 @@ export function CommandPalette() {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }, 120);
+    }, 110);
 
     return () => {
       cancelled = true;
@@ -78,26 +78,16 @@ export function CommandPalette() {
 
   const close = () => setPaletteOpen(false);
 
+  // Grouped contiguously so group headings never duplicate
   const staticActions = useMemo<ActionOption[]>(
     () => [
-      {
-        id: 'nav-dashboard',
-        group: 'Quick Navigation',
-        title: 'Open Command Center Dashboard',
-        subtitle: 'Live KPIs, 24h/7d/30d activity chart, online players',
-        icon: <LayoutDashboard className="h-4 w-4 text-indigo-400" />,
-        onSelect: () => {
-          close();
-          navigate('/');
-        },
-      },
       {
         id: 'triage-chat',
         group: 'Moderation Triage',
         title: 'Triage Open Chat Reports',
-        subtitle: 'Filter inbox to in-game Chat Reports with AI Verdict Cards',
+        subtitle: 'Chat reports queue with AI Verdict analysis',
         badge: 'CHAT',
-        icon: <MessageSquareWarning className="h-4 w-4 text-amber-400" />,
+        icon: <MessageSquareWarning className="h-4 w-4 text-indigo-400" />,
         onSelect: () => {
           close();
           navigate('/tickets?bucket=chat');
@@ -107,9 +97,9 @@ export function CommandPalette() {
         id: 'triage-game',
         group: 'Moderation Triage',
         title: 'Triage Open Game Reports',
-        subtitle: 'Filter inbox to Cheating, Exploits & Gameplay Reports',
+        subtitle: 'Combat, movement & gameplay reports queue',
         badge: 'GAME',
-        icon: <ShieldAlert className="h-4 w-4 text-red-400" />,
+        icon: <ShieldAlert className="h-4 w-4 text-amber-400" />,
         onSelect: () => {
           close();
           navigate('/tickets?bucket=player');
@@ -118,8 +108,8 @@ export function CommandPalette() {
       {
         id: 'nav-players',
         group: 'Quick Actions',
-        title: 'Punish or Inspect Player…',
-        subtitle: 'Search Java names, Bedrock .Names, UUIDs, and IP addresses',
+        title: 'Inspect or Punish Player…',
+        subtitle: 'Search Java usernames, Bedrock .Names, UUIDs, and IPs',
         icon: <User className="h-4 w-4 text-emerald-400" />,
         onSelect: () => {
           close();
@@ -129,8 +119,8 @@ export function CommandPalette() {
       {
         id: 'nav-logs',
         group: 'Quick Actions',
-        title: 'Search Live Chat & Command Logs',
-        subtitle: 'Monospace terminal with regex search & 20-message context',
+        title: 'Search Live Chat & Command Terminal',
+        subtitle: 'Regex stream search with ±20 surrounding message context',
         icon: <Terminal className="h-4 w-4 text-blue-400" />,
         onSelect: () => {
           close();
@@ -138,11 +128,22 @@ export function CommandPalette() {
         },
       },
       {
+        id: 'nav-dashboard',
+        group: 'Navigation',
+        title: 'Command Center',
+        subtitle: 'Live network KPIs, velocity curve, and online players',
+        icon: <LayoutDashboard className="h-4 w-4 text-[#98a0b3]" />,
+        onSelect: () => {
+          close();
+          navigate('/');
+        },
+      },
+      {
         id: 'nav-punishments',
-        group: 'Quick Navigation',
-        title: 'Open Punishments Ledger',
-        subtitle: 'Active bans, mutes, kicks, countdowns & 1-click revocations',
-        icon: <Gavel className="h-4 w-4 text-red-400" />,
+        group: 'Navigation',
+        title: 'Sanctions Ledger',
+        subtitle: 'Active bans, mutes, countdowns, CSV export & bulk revocations',
+        icon: <Gavel className="h-4 w-4 text-[#98a0b3]" />,
         onSelect: () => {
           close();
           navigate('/punishments');
@@ -150,9 +151,9 @@ export function CommandPalette() {
       },
       {
         id: 'settings-ai',
-        group: 'Settings',
-        title: 'Configure AI Moderation & API Keys',
-        subtitle: 'Google Gemini or OpenAI-compatible provider + live test',
+        group: 'Configuration',
+        title: 'AI Moderation & Provider Keys',
+        subtitle: 'Gemini or OpenAI-compatible model & rule mapping',
         icon: <Bot className="h-4 w-4 text-indigo-400" />,
         onSelect: () => {
           close();
@@ -161,10 +162,10 @@ export function CommandPalette() {
       },
       {
         id: 'settings-punishments',
-        group: 'Settings',
-        title: 'Edit Punishment Types & /punish GUI Matrix',
-        subtitle: '18 OrbitalSMP types, 3×3 severity durations & in-game preview',
-        icon: <Settings className="h-4 w-4 text-[#a1a8b8]" />,
+        group: 'Configuration',
+        title: 'Punishment Matrix & /punish Chest GUI',
+        subtitle: '18 OrbitalSMP types, 3×3 severity durations & slot preview',
+        icon: <Settings className="h-4 w-4 text-[#98a0b3]" />,
         onSelect: () => {
           close();
           navigate('/settings?tab=punishments');
@@ -176,26 +177,29 @@ export function CommandPalette() {
 
   const combinedOptions = useMemo<ActionOption[]>(() => {
     const q = query.trim().toLowerCase();
-    const mappedRemote: ActionOption[] = remoteItems.map((item) => {
+    const players: ActionOption[] = [];
+    const tickets: ActionOption[] = [];
+    const punishments: ActionOption[] = [];
+
+    for (const item of remoteItems) {
       if (item.kind === 'player') {
         const uuid = item.uuid || item.id;
-        return {
+        players.push({
           id: `player-${item.id}`,
           group: 'Players',
           title: item.title,
           subtitle: item.subtitle,
           badge: item.badge,
-          icon: <McAvatar uuid={uuid} username={item.title} size={24} />,
+          icon: <McAvatar uuid={uuid} username={item.title} size={22} />,
           onSelect: () => {
             close();
             openInspector(uuid, 'overview');
           },
-        };
-      }
-      if (item.kind === 'ticket') {
-        return {
+        });
+      } else if (item.kind === 'ticket') {
+        tickets.push({
           id: `ticket-${item.id}`,
-          group: 'Tickets & Reports',
+          group: 'Reports & Tickets',
           title: `#${item.id} · ${item.title}`,
           subtitle: item.subtitle,
           badge: item.badge,
@@ -204,25 +208,26 @@ export function CommandPalette() {
             close();
             navigate(`/tickets?id=${encodeURIComponent(item.id)}`);
           },
-        };
+        });
+      } else {
+        punishments.push({
+          id: `pun-${item.id}`,
+          group: 'Sanctions',
+          title: item.title,
+          subtitle: item.subtitle,
+          badge: item.badge,
+          icon: <Gavel className="h-4 w-4 text-red-400" />,
+          onSelect: () => {
+            close();
+            if (item.uuid) {
+              openInspector(item.uuid, 'history');
+            } else {
+              navigate(`/punishments?search=${encodeURIComponent(item.id)}`);
+            }
+          },
+        });
       }
-      return {
-        id: `pun-${item.id}`,
-        group: 'Punishments',
-        title: item.title,
-        subtitle: item.subtitle,
-        badge: item.badge,
-        icon: <Gavel className="h-4 w-4 text-red-400" />,
-        onSelect: () => {
-          close();
-          if (item.uuid) {
-            openInspector(item.uuid, 'history');
-          } else {
-            navigate(`/punishments?search=${encodeURIComponent(item.id)}`);
-          }
-        },
-      };
-    });
+    }
 
     const filteredStatic = q
       ? staticActions.filter(
@@ -233,7 +238,7 @@ export function CommandPalette() {
         )
       : staticActions;
 
-    return [...mappedRemote, ...filteredStatic];
+    return [...players, ...tickets, ...punishments, ...filteredStatic];
   }, [remoteItems, staticActions, query, navigate, openInspector]);
 
   useEffect(() => {
@@ -270,34 +275,34 @@ export function CommandPalette() {
   if (!paletteOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-start justify-center pt-[12vh] px-4">
+    <div className="fixed inset-0 z-[75] flex items-start justify-center pt-[12vh] px-4">
       <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+        className="fixed inset-0 bg-black/68 backdrop-blur-[3px]"
         onClick={close}
       />
-      <div className="relative z-10 w-full max-w-xl glass-surface-elevated rounded-2xl overflow-hidden animate-panel-in">
-        {/* Search Input */}
-        <div className="flex items-center gap-3 border-b border-white/[0.08] px-4 py-3.5">
+      <div className="relative z-10 w-full max-w-[560px] glass-surface-elevated rounded-2xl overflow-hidden animate-panel-in">
+        {/* Search Bar */}
+        <div className="flex items-center gap-3 border-b border-white/[0.075] px-4 py-3">
           <Search className="h-4 w-4 text-indigo-400 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search players (name / UUID), tickets (#ID), punishments, or actions…"
-            className="flex-1 bg-transparent text-sm text-white placeholder-[#6c7486] focus:outline-none"
+            placeholder="Search players, #ticket IDs, sanctions, or jump to view…"
+            className="flex-1 bg-transparent text-[13.5px] text-white placeholder-[#636b7d] focus:outline-none"
           />
           {loading && (
-            <span className="font-mono text-[10px] text-indigo-300">searching…</span>
+            <span className="font-mono text-[10.5px] text-indigo-300">searching…</span>
           )}
           <Kbd>ESC</Kbd>
         </div>
 
-        {/* Results */}
-        <div className="max-h-[58vh] overflow-y-auto p-2 space-y-1">
+        {/* Contiguous Results List (zero unintended borders) */}
+        <div className="max-h-[54vh] overflow-y-auto p-1.5 space-y-0.5">
           {combinedOptions.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[#6c7486]">
-              No matching players, tickets, punishments, or commands for &ldquo;{query}&rdquo;
+            <div className="py-10 text-center text-xs text-[#636b7d]">
+              No matching players, tickets, sanctions, or commands for &ldquo;{query}&rdquo;
             </div>
           ) : (
             combinedOptions.map((opt, idx) => {
@@ -306,7 +311,7 @@ export function CommandPalette() {
               return (
                 <React.Fragment key={opt.id}>
                   {opt.group !== prevGroup && (
-                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#6c7486]">
+                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[#636b7d]">
                       {opt.group}
                     </div>
                   )}
@@ -314,19 +319,19 @@ export function CommandPalette() {
                     type="button"
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={opt.onSelect}
-                    className={`w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                    className={`w-full flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-100 cursor-pointer ${
                       active
-                        ? 'bg-indigo-500/16 border border-indigo-400/30 text-white'
-                        : 'border border-transparent text-[#d6dbe6] hover:bg-white/[0.04]'
+                        ? 'bg-white/[0.075] text-white'
+                        : 'text-[#c8ceda] hover:bg-white/[0.035]'
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <div className="shrink-0">{opt.icon}</div>
                       <div className="min-w-0">
-                        <div className="truncate text-xs font-semibold text-white">
+                        <div className="truncate text-[13px] font-medium text-[#f4f5f7]">
                           {opt.title}
                         </div>
-                        <div className="truncate text-[11px] text-[#6c7486]">
+                        <div className="truncate text-[11.5px] text-[#636b7d]">
                           {opt.subtitle}
                         </div>
                       </div>
@@ -339,7 +344,7 @@ export function CommandPalette() {
                               ? 'emerald'
                               : opt.badge.toLowerCase() === 'open'
                                 ? 'amber'
-                                : 'indigo'
+                                : 'neutral'
                           }
                         >
                           {opt.badge}
@@ -355,17 +360,19 @@ export function CommandPalette() {
         </div>
 
         {/* Footer Hints */}
-        <div className="flex items-center justify-between border-t border-white/[0.07] bg-white/[0.015] px-4 py-2 text-[11px] text-[#6c7486]">
+        <div className="flex items-center justify-between border-t border-white/[0.07] bg-white/[0.015] px-4 py-2 text-[11px] text-[#636b7d]">
           <div className="flex items-center gap-3">
             <span className="flex items-center gap-1">
               <Kbd>↑</Kbd>
               <Kbd>↓</Kbd> navigate
             </span>
             <span className="flex items-center gap-1">
-              <Kbd>↵</Kbd> open
+              <Kbd>↵</Kbd> select
             </span>
           </div>
-          <span className="font-mono text-[10px]">OrbitalSMP Spotlight</span>
+          <span className="font-mono text-[10px] tracking-wider uppercase">
+            Orbital Control
+          </span>
         </div>
       </div>
     </div>

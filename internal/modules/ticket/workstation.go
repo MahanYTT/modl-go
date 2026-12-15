@@ -2,6 +2,7 @@ package ticket
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -391,11 +392,8 @@ func (s *Service) RunTicketAIAnalysis(ctx context.Context, serverID, ticketID st
 		return nil, err
 	}
 
-	if !force {
-		aiSettings := &modlv1.AIModerationSettings{}
-		if !s.store.LoadSettingProto(ctx, serverID, "aiModeration", aiSettings) || !aiSettings.EnableAiReview {
-			return t.AIAnalysis, nil
-		}
+	if !force && !s.isAutoAIReviewEnabled(ctx, serverID) {
+		return t.AIAnalysis, nil
 	}
 
 	choices := s.loadServerPunishmentChoices(ctx, serverID)
@@ -701,4 +699,195 @@ func (h *Handler) patchPanelTicketTriage(w http.ResponseWriter, r *http.Request)
 	h.service.InvalidateTickets(srv.ID, t.ID)
 	_ = email
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "ticket": t})
+}
+
+func (s *Service) isAutoAIReviewEnabled(ctx context.Context, serverID string) bool {
+	var dataJSON string
+	err := s.store.DB().QueryRowContext(ctx,
+		`SELECT data_json FROM settings WHERE server_id = ? AND type = 'aiModeration' LIMIT 1`,
+		serverID,
+	).Scan(&dataJSON)
+	if err != nil || strings.TrimSpace(dataJSON) == "" {
+		return true // Enabled out-of-the-box for self-hosted OrbitalSMP
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(dataJSON), &m) == nil {
+		if v, ok := m["enableAiReview"].(bool); ok {
+			return v
+		}
+	}
+	return true
+}
+
+func (s *Service) hasExternalAICredentials(ctx context.Context, serverID string) bool {
+	if s.aiClient != nil && s.aiClient.EnabledForServer(ctx, serverID) {
+		return true
+	}
+	var dataJSON string
+	err := s.store.DB().QueryRowContext(ctx,
+		`SELECT data_json FROM settings WHERE server_id = ? AND type = 'aiCredentials' LIMIT 1`,
+		serverID,
+	).Scan(&dataJSON)
+	if err != nil || strings.TrimSpace(dataJSON) == "" {
+		return false
+	}
+	var m struct {
+		APIKey string `json:"apiKey"`
+	}
+	_ = json.Unmarshal([]byte(dataJSON), &m)
+	return strings.TrimSpace(m.APIKey) != ""
+}
+
+func (h *Handler) batchPanelAIAnalysis(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	var req struct {
+		TicketIDs []string `json:"ticketIds"`
+		Force     bool     `json:"force"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	var targetIDs []string
+	if len(req.TicketIDs) > 0 {
+		for _, id := range req.TicketIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				targetIDs = append(targetIDs, trimmed)
+			}
+		}
+	} else {
+		rows, err := h.store.DB().QueryContext(r.Context(), `
+			SELECT id, ai_analysis_json
+			FROM tickets
+			WHERE server_id = ? AND hidden = 0 AND LOWER(status) = 'open'
+			  AND LOWER(type) IN ('chat', 'player')
+			ORDER BY created_at DESC LIMIT 30`, srv.ID)
+		if err == nil {
+			for rows.Next() {
+				var id string
+				var aiRaw sql.NullString
+				if rows.Scan(&id, &aiRaw) == nil {
+					if req.Force || !aiRaw.Valid || strings.TrimSpace(aiRaw.String) == "" || strings.TrimSpace(aiRaw.String) == "{}" || strings.TrimSpace(aiRaw.String) == "null" {
+						targetIDs = append(targetIDs, id)
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	if len(targetIDs) > 25 {
+		targetIDs = targetIDs[:25]
+	}
+
+	analyzed := 0
+	for _, id := range targetIDs {
+		if _, err := h.service.RunTicketAIAnalysis(r.Context(), srv.ID, id, true); err == nil {
+			analyzed++
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"success":  true,
+		"analyzed": analyzed,
+	})
+}
+
+func (h *Handler) bulkTriagePanelTickets(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
+	var req struct {
+		TicketIDs []string `json:"ticketIds"`
+		Action    string   `json:"action"` // "claim", "unclaim", "resolve", "dismiss", "reopen", "priority", "tag"
+		Assignee  string   `json:"assignee"`
+		Priority  string   `json:"priority"`
+		Tag       string   `json:"tag"`
+		Reason    string   `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.TicketIDs) == 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "ticketIds and action are required")
+		return
+	}
+
+	actor := strings.TrimSpace(req.Assignee)
+	if actor == "" {
+		actor = email
+		_ = h.store.DB().QueryRowContext(r.Context(),
+			`SELECT COALESCE(NULLIF(assigned_minecraft_username,''), NULLIF(username,''), email) FROM staff WHERE server_id = ? AND LOWER(email) = LOWER(?) LIMIT 1`,
+			srv.ID, email).Scan(&actor)
+	}
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	updated := 0
+	now := httpx.NowMs()
+
+	for _, rawID := range req.TicketIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		t, err := h.store.FindByID(r.Context(), srv.ID, id)
+		if err != nil || t == nil {
+			continue
+		}
+
+		switch action {
+		case "claim":
+			t.AssignedTo = []string{actor}
+			t.UpdatedAtMs = now
+			if h.store.SaveTicket(r.Context(), t) == nil {
+				updated++
+			}
+		case "unclaim":
+			t.AssignedTo = []string{}
+			t.UpdatedAtMs = now
+			if h.store.SaveTicket(r.Context(), t) == nil {
+				updated++
+			}
+		case "resolve":
+			if _, err := h.service.ResolveReport(r.Context(), srv, id, actor, nonEmpty(req.Reason, "Bulk resolved via Orbital Control"), ""); err == nil {
+				updated++
+			}
+		case "dismiss":
+			if _, err := h.service.DismissReport(r.Context(), srv, id, actor, nonEmpty(req.Reason, "Bulk dismissed via Orbital Control")); err == nil {
+				updated++
+			}
+		case "reopen":
+			t.ApplyLifecycleStatus(StatusOpen)
+			t.UpdatedAtMs = now
+			if h.store.SaveTicket(r.Context(), t) == nil {
+				updated++
+			}
+		case "priority":
+			if p, pErr := ParseTicketPriority(req.Priority); pErr == nil {
+				t.Priority = p
+				t.UpdatedAtMs = now
+				if h.store.SaveTicket(r.Context(), t) == nil {
+					updated++
+				}
+			}
+		case "tag":
+			tag := strings.TrimSpace(req.Tag)
+			if tag != "" {
+				has := false
+				for _, existing := range t.Tags {
+					if strings.EqualFold(existing, tag) {
+						has = true
+						break
+					}
+				}
+				if !has {
+					t.Tags = append(t.Tags, tag)
+					t.UpdatedAtMs = now
+					if h.store.SaveTicket(r.Context(), t) == nil {
+						updated++
+					}
+				}
+			}
+		}
+	}
+
+	if updated > 0 {
+		h.service.InvalidateTickets(srv.ID, "")
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"updated": updated,
+	})
 }

@@ -58,6 +58,8 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		}))
 		r.Get("/", h.getPanelTickets)
 		r.Get("/triage", h.getPanelTicketsTriage)
+		r.Post("/triage/bulk", h.bulkTriagePanelTickets)
+		r.Post("/ai-analyze-batch", h.batchPanelAIAnalysis)
 		r.Get("/counts", h.getPanelTicketCounts)
 		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
 			Rule:   models.RuleRequirePermission,

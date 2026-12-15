@@ -4,13 +4,15 @@ import {
   Bot,
   CheckCircle2,
   Gavel,
+  HelpCircle,
   Inbox,
   MessageSquare,
   MessageSquareWarning,
+  Paperclip,
   Plus,
   RefreshCw,
+  Search,
   Send,
-  ShieldAlert,
   Sparkles,
   StickyNote,
   Tag,
@@ -31,6 +33,16 @@ import type {
   TicketLabel,
   TriageTicket,
 } from '../lib/types';
+import {
+  GlassCheckbox,
+  GlassSelect,
+  SegmentedControl,
+} from '../components/ui/Controls';
+import {
+  EvidenceGallery,
+  EvidenceUploader,
+  type UploadedEvidenceFile,
+} from '../components/ui/EvidenceUploader';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
@@ -68,14 +80,23 @@ export function TicketsPage() {
   );
   const [loading, setLoading] = useState(true);
 
-  // Quick responses, labels & staff roster for triage controls
   const [quickCats, setQuickCats] = useState<QuickResponseCategory[]>([]);
   const [labels, setLabels] = useState<TicketLabel[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
 
+  // Bulk triage & shortcuts modal
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [batchAiBusy, setBatchAiBusy] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
   // Composer state
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [draft, setDraft] = useState('');
+  const [showAttachBox, setShowAttachBox] = useState(false);
+  const [replyAttachmentUrl, setReplyAttachmentUrl] = useState('');
+  const [replyAttachmentMeta, setReplyAttachmentMeta] =
+    useState<UploadedEvidenceFile | null>(null);
   const [sending, setSending] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
 
@@ -97,7 +118,9 @@ export function TicketsPage() {
         .then((r) => setLabels(r?.data?.labels || r?.labels || []))
         .catch(() => {}),
       apiFetch<any>('/v1/panel/staff')
-        .then((r) => setStaffList(Array.isArray(r?.staff) ? r.staff : Array.isArray(r) ? r : []))
+        .then((r) =>
+          setStaffList(Array.isArray(r?.staff) ? r.staff : Array.isArray(r) ? r : []),
+        )
         .catch(() => {}),
     ]);
   }, []);
@@ -137,6 +160,14 @@ export function TicketsPage() {
 
       setTickets(list);
       setCounts(res?.counts || {});
+      setCheckedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const keep = new Set<string>();
+        for (const item of list) {
+          if (prev.has(item.id)) keep.add(item.id);
+        }
+        return keep;
+      });
       setSelectedId((prev) => {
         if (paramId) return paramId;
         if (prev && list.some((t) => t.id === prev)) return prev;
@@ -246,7 +277,6 @@ export function TicketsPage() {
     [openInspector, toast],
   );
 
-  // Linear / Liner Keyboard Shortcuts: J / K navigate, C claim, R resolve, P punish, / search
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
@@ -255,8 +285,14 @@ export function TicketsPage() {
         tag === 'textarea' ||
         tag === 'select' ||
         (e.target as HTMLElement)?.isContentEditable;
-      if (isEditable || e.metaKey || e.ctrlKey || e.altKey || createOpen) return;
+      if (isEditable || e.metaKey || e.ctrlKey || e.altKey || createOpen || shortcutsOpen)
+        return;
 
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
       const key = e.key.toLowerCase();
       if (key === '/') {
         e.preventDefault();
@@ -283,6 +319,14 @@ export function TicketsPage() {
       } else if (key === 'p' && selectedTicket) {
         e.preventDefault();
         handlePunishReported(selectedTicket);
+      } else if (key === 'x' && selectedTicket) {
+        e.preventDefault();
+        setCheckedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(selectedTicket.id)) next.delete(selectedTicket.id);
+          else next.add(selectedTicket.id);
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -292,10 +336,77 @@ export function TicketsPage() {
     selectedId,
     selectedTicket,
     createOpen,
+    shortcutsOpen,
     handleClaim,
     handleResolveOrReopen,
     handlePunishReported,
   ]);
+
+  const toggleChecked = (id: string) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkAction = async (
+    action: 'claim' | 'unclaim' | 'resolve' | 'dismiss' | 'priority',
+    priority?: string,
+  ) => {
+    const ids = Array.from(checkedIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await apiFetch<{ updated?: number }>('/v1/panel/tickets/triage/bulk', {
+        method: 'POST',
+        body: {
+          ticketIds: ids,
+          action,
+          priority,
+        },
+      });
+      toast({
+        title: `Updated ${res?.updated ?? ids.length} ticket(s)`,
+        tone: 'success',
+      });
+      setCheckedIds(new Set());
+      await loadTriage();
+      await refreshLiveKpis();
+    } catch (err: any) {
+      toast({ title: 'Bulk triage failed', description: err?.message, tone: 'error' });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBatchAIScan = async (onlySelected = false) => {
+    const ids = onlySelected ? Array.from(checkedIds) : [];
+    setBatchAiBusy(true);
+    try {
+      const res = await apiFetch<{ analyzed?: number }>(
+        '/v1/panel/tickets/ai-analyze-batch',
+        {
+          method: 'POST',
+          body: {
+            ticketIds: ids.length > 0 ? ids : undefined,
+            force: ids.length > 0,
+          },
+        },
+      );
+      toast({
+        title: `AI Triage scanned ${res?.analyzed ?? 0} report(s)`,
+        tone: 'success',
+      });
+      if (onlySelected) setCheckedIds(new Set());
+      await loadTriage();
+    } catch (err: any) {
+      toast({ title: 'Batch AI scan failed', description: err?.message, tone: 'error' });
+    } finally {
+      setBatchAiBusy(false);
+    }
+  };
 
   const handleRunAI = async () => {
     if (!selectedTicket) return;
@@ -325,14 +436,14 @@ export function TicketsPage() {
         },
       );
       toast({
-        title: 'Recommended punishment applied!',
+        title: 'Recommended sanction applied',
         description: res?.message || `Ticket #${selectedTicket.id} resolved`,
       });
       await loadTriage();
       await refreshLiveKpis();
     } catch (err: any) {
       toast({
-        title: 'Could not apply punishment',
+        title: 'Could not apply sanction',
         description: err?.message,
         tone: 'error',
       });
@@ -364,31 +475,49 @@ export function TicketsPage() {
 
   const handleSendComposer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTicket || !draft.trim()) return;
+    if (!selectedTicket || (!draft.trim() && !replyAttachmentUrl.trim())) return;
     setSending(true);
     try {
       if (composerMode === 'reply') {
+        const attachments = replyAttachmentUrl.trim()
+          ? [
+              {
+                url: replyAttachmentUrl.trim(),
+                fileName: replyAttachmentMeta?.fileName || 'Attachment',
+                contentType: replyAttachmentMeta?.contentType || '',
+              },
+            ]
+          : undefined;
         await apiFetch(`/v1/panel/tickets/${selectedTicket.id}/replies`, {
           method: 'POST',
           body: {
             name: user?.minecraftUsername || user?.username || 'Staff',
-            content: draft.trim(),
+            content:
+              draft.trim() ||
+              `Attached proof: ${replyAttachmentMeta?.fileName || replyAttachmentUrl.trim()}`,
             staff: true,
             type: 'staff',
+            attachments,
           },
         });
         toast({ title: 'Reply sent' });
       } else {
+        const noteBody = replyAttachmentUrl.trim()
+          ? `${draft.trim()}\nAttachment: ${replyAttachmentUrl.trim()}`.trim()
+          : draft.trim();
         await apiFetch(`/v1/panel/tickets/${selectedTicket.id}/notes`, {
           method: 'POST',
           body: {
-            text: draft.trim(),
+            text: noteBody,
             issuerName: user?.minecraftUsername || user?.username || 'Staff',
           },
         });
         toast({ title: 'Internal staff note saved' });
       }
       setDraft('');
+      setReplyAttachmentUrl('');
+      setReplyAttachmentMeta(null);
+      setShowAttachBox(false);
       await loadTriage();
     } catch (err: any) {
       toast({ title: 'Send failed', description: err?.message, tone: 'error' });
@@ -440,7 +569,11 @@ export function TicketsPage() {
     }
   };
 
-  const handleQuickAction = async (actionId: string, msg: string, closeAfter?: boolean) => {
+  const handleQuickAction = async (
+    actionId: string,
+    msg: string,
+    closeAfter?: boolean,
+  ) => {
     if (!selectedTicket) return;
     setSending(true);
     try {
@@ -505,16 +638,6 @@ export function TicketsPage() {
     }
   };
 
-  const bucketFilters = [
-    { id: 'all', label: 'All Open', count: counts.openAll ?? 0 },
-    { id: 'chat', label: 'Chat Reports', count: counts.chatReports ?? 0 },
-    { id: 'player', label: 'Game Reports', count: counts.gameReports ?? 0 },
-    { id: 'appeal', label: 'Ban Appeals', count: counts.appeals ?? 0 },
-    { id: 'support', label: 'Support', count: counts.support ?? 0 },
-    { id: 'bug', label: 'Bugs', count: counts.bugs ?? 0 },
-    { id: 'application', label: 'Staff Apps', count: counts.applications ?? 0 },
-  ];
-
   const flaggedIndices = new Set<number>(
     selectedTicket?.aiAnalysis?.flaggedMessageIndices || [],
   );
@@ -524,233 +647,338 @@ export function TicketsPage() {
       ? punishmentTypes.find((p) => p.ordinal === recOrdinal)
       : undefined;
 
+  const assigneeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    map.set('', 'Unassigned');
+    map.set(staffIdentity, `Me (${staffIdentity})`);
+    for (const st of staffList) {
+      const handle = (
+        st.assignedMinecraftUsername ||
+        st.username ||
+        st.email
+      ).toLowerCase();
+      if (!map.has(handle)) {
+        map.set(handle, st.assignedMinecraftUsername || st.username || st.email);
+      }
+    }
+    return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
+  }, [staffIdentity, staffList]);
+
   return (
-    <div className="flex flex-col h-[calc(100vh-88px)] gap-3 animate-panel-in">
-      {/* Top Smart Filter Strip + Keyboard Shortcut Legend */}
-      <GlassPanel className="px-4 py-3 space-y-2.5 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Smart Report Buckets (matching modl-plugin-lite 2-part /report GUI) */}
-          <div className="flex items-center gap-1.5 overflow-x-auto">
-            {bucketFilters.map((b) => {
-              const active = bucket === b.id;
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => {
-                    setBucket(b.id);
-                    setSearchParams(b.id === 'all' ? {} : { bucket: b.id });
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
-                    active
-                      ? 'bg-indigo-500/22 text-white border border-indigo-400/45'
-                      : 'bg-white/[0.03] text-[#a1a8b8] border border-white/[0.07] hover:bg-white/[0.06] hover:text-white'
-                  }`}
-                >
-                  <span>{b.label}</span>
-                  <span className="rounded-full bg-white/[0.09] px-1.5 font-mono text-[10px]">
-                    {b.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+    <div className="flex flex-col h-[calc(100vh-84px)] gap-3 animate-panel-in">
+      {/* SINGLE-ROW STREAMLINED TRIAGE TOOLBAR (Zero 20-pill box clutter) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <SegmentedControl
+          value={bucket}
+          onChange={(next) => {
+            setBucket(next);
+            setSearchParams(next === 'all' ? {} : { bucket: next });
+          }}
+          items={[
+            { value: 'all', label: 'All', count: counts.openAll ?? 0 },
+            { value: 'chat', label: 'Chat', count: counts.chatReports ?? 0 },
+            { value: 'player', label: 'Game', count: counts.gameReports ?? 0 },
+            { value: 'appeal', label: 'Appeals', count: counts.appeals ?? 0 },
+            { value: 'support', label: 'Support', count: counts.support ?? 0 },
+            { value: 'bug', label: 'Bugs', count: counts.bugs ?? 0 },
+            { value: 'application', label: 'Apps', count: counts.applications ?? 0 },
+          ]}
+        />
 
-          <div className="flex items-center gap-2">
-            {/* Keyboard Hints */}
-            <div className="hidden xl:flex items-center gap-2 text-[11px] text-[#6c7486] pr-1">
-              <span>
-                <Kbd>J</Kbd>/<Kbd>K</Kbd> nav
-              </span>
-              <span>
-                <Kbd>C</Kbd> claim
-              </span>
-              <span>
-                <Kbd>R</Kbd> resolve
-              </span>
-              <span>
-                <Kbd>P</Kbd> punish
-              </span>
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <GlassSelect
+            size="sm"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            menuMinWidth={168}
+            options={[
+              { value: 'open', label: 'Status: Open' },
+              {
+                value: 'unclaimed',
+                label: 'Unclaimed',
+                badge: String(counts.unclaimed ?? 0),
+              },
+              {
+                value: 'claimed',
+                label: 'Claimed',
+                badge: String(counts.claimed ?? 0),
+              },
+              {
+                value: 'closed',
+                label: 'Resolved',
+                badge: String(counts.closed ?? 0),
+              },
+            ]}
+          />
 
-            <PillButton
-              variant="primary"
-              size="sm"
-              icon={<Plus className="h-3.5 w-3.5" />}
-              onClick={() => setCreateOpen(true)}
-            >
-              New Ticket
-            </PillButton>
-          </div>
-        </div>
+          <GlassSelect
+            size="sm"
+            value={priorityFilter}
+            onChange={setPriorityFilter}
+            menuMinWidth={154}
+            options={[
+              { value: '', label: 'All Priorities' },
+              { value: 'high', label: 'High Priority', dotColor: 'bg-red-400' },
+              { value: 'normal', label: 'Normal Priority', dotColor: 'bg-slate-400' },
+              { value: 'low', label: 'Low Priority', dotColor: 'bg-slate-600' },
+            ]}
+          />
 
-        {/* Status, Priority, AI-Flagged & Search Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.02] p-0.5">
-            {[
-              { id: 'open', label: 'Open' },
-              { id: 'unclaimed', label: `Unclaimed (${counts.unclaimed ?? 0})` },
-              { id: 'claimed', label: `Claimed (${counts.claimed ?? 0})` },
-              { id: 'closed', label: `Resolved (${counts.closed ?? 0})` },
-            ].map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => setStatusFilter(st.id)}
-                className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  statusFilter === st.id
-                    ? 'bg-white/[0.11] text-white'
-                    : 'text-[#6c7486] hover:text-white'
-                }`}
-              >
-                {st.label}
-              </button>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={() => setAiOnly((v) => !v)}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+              aiOnly
+                ? 'border-indigo-400/50 bg-indigo-500/16 text-indigo-200'
+                : 'glass-control text-[#98a0b3] hover:text-white'
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5 text-indigo-400" />
+            <span>AI</span>
+            <span className="font-mono text-[10.5px] opacity-80">
+              {counts.aiFlagged ?? 0}
+            </span>
+          </button>
 
-          <div className="flex items-center gap-2 flex-1 justify-end min-w-[240px]">
-            <button
-              type="button"
-              onClick={() => setAiOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-all cursor-pointer ${
-                aiOnly
-                  ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200'
-                  : 'border-white/[0.08] bg-white/[0.03] text-[#a1a8b8] hover:text-white'
-              }`}
-            >
-              <Bot className="h-3.5 w-3.5 text-indigo-400" />
-              <span>AI Flagged ({counts.aiFlagged ?? 0})</span>
-            </button>
-
-            <select
-              value={priorityFilter}
-              onChange={(e) => setPriorityFilter(e.target.value)}
-              className="rounded-full glass-input px-3 py-1 text-[11px] bg-[#12161f]"
-            >
-              <option value="">All Priorities</option>
-              <option value="high">High Priority</option>
-              <option value="normal">Normal Priority</option>
-              <option value="low">Low Priority</option>
-            </select>
-
+          <div className="relative">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
             <input
               ref={searchInputRef}
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter #ID, player, transcript… (/)"
-              className="w-44 sm:w-60 rounded-full glass-input px-3.5 py-1 text-xs"
+              placeholder="Filter queue… (/)"
+              className="h-8 w-40 sm:w-48 rounded-lg glass-input pl-8 pr-2.5 text-xs"
             />
           </div>
-        </div>
-      </GlassPanel>
 
-      {/* Split-Pane Inbox + Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-3 flex-1 min-h-0">
-        {/* LEFT PANE: Triage Queue */}
-        <GlassPanel className="flex flex-col overflow-hidden min-h-0">
-          <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-2.5 text-[11px] text-[#6c7486]">
-            <span className="font-mono">{tickets.length} item(s)</span>
+          <button
+            type="button"
+            onClick={() => handleBatchAIScan(false)}
+            disabled={batchAiBusy}
+            title="Run AI Triage across open unanalyzed reports"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg glass-control px-2.5 text-xs text-[#c8ceda] hover:text-white cursor-pointer disabled:opacity-50"
+          >
+            <Sparkles
+              className={`h-3.5 w-3.5 text-indigo-400 ${batchAiBusy ? 'animate-pulse' : ''}`}
+            />
+            <span className="hidden xl:inline">AI Scan</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg glass-control text-[#98a0b3] hover:text-white cursor-pointer"
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard Shortcuts"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
+
+          <PillButton
+            variant="primary"
+            size="sm"
+            icon={<Plus className="h-3.5 w-3.5" />}
+            onClick={() => setCreateOpen(true)}
+          >
+            New Ticket
+          </PillButton>
+        </div>
+      </div>
+
+      {/* UNIFIED SPLIT-PANE STAGE (Single outer glass frame, 1px center divider — zero double borders!) */}
+      <GlassPanel className="grid grid-cols-1 lg:grid-cols-[340px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-white/[0.065] flex-1 min-h-0 overflow-hidden">
+        {/* LEFT PANE: Triage Queue + Docked Non-Overlapping Bulk Bar */}
+        <div className="flex flex-col min-h-0 overflow-hidden">
+          <div className="flex h-10 items-center justify-between border-b border-white/[0.065] px-3.5 text-xs text-[#636b7d] shrink-0">
+            <div className="flex items-center gap-2.5">
+              <GlassCheckbox
+                checked={tickets.length > 0 && checkedIds.size === tickets.length}
+                indeterminate={
+                  checkedIds.size > 0 && checkedIds.size < tickets.length
+                }
+                onChange={() => {
+                  if (checkedIds.size === tickets.length) {
+                    setCheckedIds(new Set());
+                  } else {
+                    setCheckedIds(new Set(tickets.map((x) => x.id)));
+                  }
+                }}
+                ariaLabel="Select all tickets in queue"
+              />
+              <span className="font-mono text-[11px] text-[#98a0b3]">
+                {checkedIds.size > 0
+                  ? `${checkedIds.size} selected`
+                  : `${tickets.length} in queue`}
+              </span>
+            </div>
+
             <button
               type="button"
               onClick={loadTriage}
-              className="hover:text-white transition-colors cursor-pointer"
-              title="Refresh inbox"
+              className="rounded-md p-1 text-[#636b7d] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+              title="Refresh queue"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
+          {/* DOCKED INLINE BULK ACTION STRIP (Lives inside left queue pane — NEVER covers Reply Composer!) */}
+          {checkedIds.size > 0 && (
+            <div className="flex flex-wrap items-center gap-1 border-b border-indigo-400/25 bg-indigo-500/[0.08] px-3 py-2 shrink-0">
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('claim')}
+                className="rounded-md bg-white/[0.07] hover:bg-white/[0.13] px-2 py-1 text-[11px] font-medium text-white cursor-pointer"
+              >
+                Claim
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('resolve')}
+                className="rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 px-2 py-1 text-[11px] font-medium text-emerald-200 cursor-pointer"
+              >
+                Resolve
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('dismiss')}
+                className="rounded-md bg-white/[0.07] hover:bg-white/[0.13] px-2 py-1 text-[11px] font-medium text-[#c8ceda] cursor-pointer"
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('priority', 'high')}
+                className="rounded-md bg-amber-500/20 hover:bg-amber-500/30 px-2 py-1 text-[11px] font-medium text-amber-200 cursor-pointer"
+              >
+                High
+              </button>
+              <button
+                type="button"
+                disabled={batchAiBusy}
+                onClick={() => handleBatchAIScan(true)}
+                className="rounded-md bg-indigo-500/25 hover:bg-indigo-500/35 px-2 py-1 text-[11px] font-medium text-indigo-200 cursor-pointer"
+              >
+                AI Scan
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckedIds(new Set())}
+                className="ml-auto rounded-md p-1 text-[#98a0b3] hover:text-white cursor-pointer"
+                title="Clear selection"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Queue List */}
+          <div className="flex-1 overflow-y-auto divide-y divide-white/[0.045]">
             {tickets.length === 0 ? (
               <EmptyState
                 icon={<Inbox className="h-5 w-5 text-emerald-400" />}
-                title="Inbox Zero"
+                title="Queue Clear"
                 description="No reports or tickets match the active filter."
               />
             ) : (
               tickets.map((t) => {
                 const selected = t.id === selectedTicket?.id;
+                const isChecked = checkedIds.has(t.id);
                 const isChat = t.type === 'chat';
                 const isGame = t.type === 'player';
                 const conf = t.aiAnalysis?.confidence;
+                const dotColor = isChat
+                  ? 'bg-indigo-400'
+                  : isGame
+                    ? 'bg-amber-400'
+                    : t.type === 'appeal'
+                      ? 'bg-red-400'
+                      : 'bg-slate-400';
+
                 return (
-                  <button
+                  <div
                     key={t.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedId(t.id)}
-                    className={`w-full p-3.5 text-left transition-all cursor-pointer ${
+                    onKeyDown={(ev) => {
+                      if (ev.key === 'Enter' || ev.key === ' ') setSelectedId(t.id);
+                    }}
+                    className={`group w-full px-3.5 py-3 text-left transition-colors cursor-pointer ${
                       selected
-                        ? 'bg-indigo-500/14 border-l-2 border-l-indigo-400'
-                        : 'hover:bg-white/[0.03]'
+                        ? 'bg-white/[0.06] shadow-[inset_2px_0_0_#6366f1]'
+                        : isChecked
+                          ? 'bg-indigo-500/[0.06]'
+                          : 'hover:bg-white/[0.025]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-mono text-[11px] font-semibold text-indigo-300">
-                          #{t.id}
-                        </span>
-                        <StatusPill
-                          tone={
-                            isChat
-                              ? 'indigo'
-                              : isGame
-                                ? 'amber'
-                                : t.type === 'appeal'
-                                  ? 'crimson'
-                                  : 'neutral'
-                          }
-                        >
-                          {isChat ? 'Chat' : isGame ? 'Game' : t.type}
-                        </StatusPill>
-                        {t.priority === 'high' && (
-                          <StatusPill tone="crimson">High</StatusPill>
-                        )}
-                      </div>
-                      <span className="font-mono text-[10px] text-[#6c7486] shrink-0">
-                        {formatRelativeTime(t.created)}
-                      </span>
-                    </div>
+                    <div className="flex items-start gap-2.5">
+                      <GlassCheckbox
+                        checked={isChecked}
+                        onChange={() => toggleChecked(t.id)}
+                        ariaLabel={`Select ticket #${t.id}`}
+                        className={`mt-0.5 ${
+                          isChecked
+                            ? 'opacity-100'
+                            : 'opacity-45 group-hover:opacity-100'
+                        }`}
+                      />
 
-                    <div className="mt-1 truncate text-xs font-semibold text-white">
-                      {t.subject}
-                    </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[13px] font-medium text-[#f4f5f7]">
+                            {t.subject}
+                          </span>
+                          <span className="font-mono text-[10.5px] text-[#636b7d] shrink-0 tabular-nums">
+                            {formatRelativeTime(t.created)}
+                          </span>
+                        </div>
 
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[#a1a8b8]">
-                      <div className="truncate">
-                        {t.reportedPlayer ? (
-                          <span>
-                            Target:{' '}
-                            <strong className="text-white">{t.reportedPlayer}</strong>
-                          </span>
-                        ) : (
-                          <span>By: {t.creatorName || 'Player'}</span>
-                        )}
-                      </div>
+                        <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-[#8e96a8]">
+                          <div className="flex items-center gap-1.5 min-w-0 truncate">
+                            <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotColor}`} />
+                            <span className="font-mono text-[11px] text-[#636b7d]">
+                              #{t.id}
+                            </span>
+                            <span className="text-[#4e5565]">·</span>
+                            <span className="truncate">
+                              {t.reportedPlayer || t.creatorName || 'Player'}
+                            </span>
+                          </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        {typeof conf === 'number' && !t.aiAnalysis?.dismissed && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
-                            <Sparkles className="h-2.5 w-2.5" />
-                            {Math.round(conf * 100)}%
-                          </span>
-                        )}
-                        {t.assignedTo?.length > 0 && (
-                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
-                            @{t.assignedTo[0]}
-                          </span>
-                        )}
+                          <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10.5px]">
+                            {t.priority === 'high' && (
+                              <span className="text-red-400 font-semibold">HIGH</span>
+                            )}
+                            {typeof conf === 'number' && !t.aiAnalysis?.dismissed && (
+                              <span className="inline-flex items-center gap-0.5 text-indigo-300">
+                                <Sparkles className="h-2.5 w-2.5" />
+                                {Math.round(conf * 100)}%
+                              </span>
+                            )}
+                            {t.assignedTo?.length > 0 && (
+                              <span className="text-emerald-300/90">
+                                @{t.assignedTo[0]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}
           </div>
-        </GlassPanel>
+        </div>
 
-        {/* RIGHT PANE: Triage Detail, AI Verdict Card, Transcript & Actions */}
-        <GlassPanel className="flex flex-col overflow-hidden min-h-0">
+        {/* RIGHT PANE: Triage Detail, Flattened AI Verdict Callout, Transcript & Unobstructed Composer */}
+        <div className="flex flex-col min-h-0 overflow-hidden">
           {!selectedTicket ? (
             <EmptyState
               icon={<MessageSquareWarning className="h-5 w-5" />}
@@ -759,15 +987,15 @@ export function TicketsPage() {
             />
           ) : (
             <>
-              {/* Detail Header */}
-              <div className="border-b border-white/[0.08] px-5 py-3.5 space-y-2.5 shrink-0">
+              {/* Compact 2-Row Detail Header */}
+              <div className="border-b border-white/[0.065] px-5 py-3.5 space-y-2.5 shrink-0">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-indigo-300">
+                      <span className="font-mono text-xs text-[#8e96a8]">
                         #{selectedTicket.id}
                       </span>
-                      <h2 className="text-base font-bold text-white">
+                      <h2 className="text-[15px] font-semibold text-[#f4f5f7] tracking-tight">
                         {selectedTicket.subject}
                       </h2>
                       <StatusPill
@@ -781,53 +1009,13 @@ export function TicketsPage() {
                         {selectedTicket.status}
                       </StatusPill>
                     </div>
-
-                    <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-[#a1a8b8]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          selectedTicket.creatorUuid &&
-                          openInspector(selectedTicket.creatorUuid, 'overview')
-                        }
-                        className="inline-flex items-center gap-1.5 hover:text-white cursor-pointer"
-                      >
-                        <McAvatar
-                          uuid={selectedTicket.creatorUuid}
-                          username={selectedTicket.creatorName}
-                          size={20}
-                        />
-                        <span>Reporter: {selectedTicket.creatorName || 'Unknown'}</span>
-                      </button>
-
-                      {selectedTicket.reportedPlayer && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            selectedTicket.reportedPlayerUuid &&
-                            openInspector(selectedTicket.reportedPlayerUuid, 'overview')
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-full border border-red-500/25 bg-red-500/10 px-2.5 py-0.5 text-red-200 hover:bg-red-500/20 cursor-pointer"
-                        >
-                          <McAvatar
-                            uuid={selectedTicket.reportedPlayerUuid}
-                            username={selectedTicket.reportedPlayer}
-                            size={18}
-                          />
-                          <span>Suspect: {selectedTicket.reportedPlayer}</span>
-                        </button>
-                      )}
-
-                      <span className="font-mono text-[11px] text-[#6c7486]">
-                        {formatTimestamp(selectedTicket.created)}
-                      </span>
-                    </div>
                   </div>
 
-                  {/* Primary Triage Action Pills */}
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {/* Primary Action Pills */}
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <PillButton
                       variant="ghost"
-                      size="sm"
+                      size="xs"
                       icon={<UserCheck className="h-3.5 w-3.5" />}
                       onClick={() => handleClaim(selectedTicket)}
                     >
@@ -835,18 +1023,18 @@ export function TicketsPage() {
                         (a) => a.toLowerCase() === staffIdentity,
                       )
                         ? 'Unclaim'
-                        : 'Claim'}{' '}
-                      <Kbd>C</Kbd>
+                        : 'Claim'}
                     </PillButton>
 
-                    {(selectedTicket.reportedPlayerUuid || selectedTicket.creatorUuid) && (
+                    {(selectedTicket.reportedPlayerUuid ||
+                      selectedTicket.creatorUuid) && (
                       <PillButton
                         variant="danger"
-                        size="sm"
+                        size="xs"
                         icon={<Gavel className="h-3.5 w-3.5" />}
                         onClick={() => handlePunishReported(selectedTicket)}
                       >
-                        Punish <Kbd>P</Kbd>
+                        Punish
                       </PillButton>
                     )}
 
@@ -856,175 +1044,189 @@ export function TicketsPage() {
                           ? 'ghost'
                           : 'success'
                       }
-                      size="sm"
+                      size="xs"
                       icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                       onClick={() => handleResolveOrReopen(selectedTicket)}
                     >
                       {String(selectedTicket.status).toLowerCase() === 'closed'
                         ? 'Reopen'
-                        : 'Resolve'}{' '}
-                      <Kbd>R</Kbd>
+                        : 'Resolve'}
                     </PillButton>
                   </div>
                 </div>
 
-                {/* Metadata Controls: Assignee + Priority + Labels */}
-                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
-                  <select
+                {/* Single Unified Metadata Bar: Reporter · Suspect · Assignee · Priority · Labels */}
+                <div className="flex flex-wrap items-center gap-2.5 text-xs text-[#98a0b3]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectedTicket.creatorUuid &&
+                      openInspector(selectedTicket.creatorUuid, 'overview')
+                    }
+                    className="inline-flex items-center gap-1.5 hover:text-white cursor-pointer"
+                  >
+                    <McAvatar
+                      uuid={selectedTicket.creatorUuid}
+                      username={selectedTicket.creatorName}
+                      size={18}
+                    />
+                    <span>Reporter: {selectedTicket.creatorName || 'Unknown'}</span>
+                  </button>
+
+                  {selectedTicket.reportedPlayer && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectedTicket.reportedPlayerUuid &&
+                        openInspector(selectedTicket.reportedPlayerUuid, 'overview')
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md bg-red-500/10 border border-red-500/20 px-2 py-0.5 text-red-200 hover:bg-red-500/18 cursor-pointer"
+                    >
+                      <McAvatar
+                        uuid={selectedTicket.reportedPlayerUuid}
+                        username={selectedTicket.reportedPlayer}
+                        size={16}
+                      />
+                      <span>Suspect: {selectedTicket.reportedPlayer}</span>
+                    </button>
+                  )}
+
+                  <span className="h-3 w-px bg-white/[0.08]" />
+
+                  <GlassSelect
+                    size="xs"
                     value={selectedTicket.assignedTo?.[0] || ''}
-                    onChange={(e) => handleAssigneeChange(e.target.value)}
-                    className="rounded-full glass-input px-2.5 py-1 text-[11px] bg-[#12161f]"
-                  >
-                    <option value="">Unassigned</option>
-                    <option value={staffIdentity}>Me ({staffIdentity})</option>
-                    {staffList.map((st) => {
-                      const handle = (
-                        st.assignedMinecraftUsername ||
-                        st.username ||
-                        st.email
-                      ).toLowerCase();
-                      return (
-                        <option key={st.id || st.email} value={handle}>
-                          {st.assignedMinecraftUsername || st.username || st.email}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    onChange={handleAssigneeChange}
+                    options={assigneeOptions}
+                    menuMinWidth={168}
+                  />
 
-                  <select
+                  <GlassSelect
+                    size="xs"
                     value={selectedTicket.priority || 'normal'}
-                    onChange={(e) => handlePriorityChange(e.target.value)}
-                    className="rounded-full glass-input px-2.5 py-1 text-[11px] bg-[#12161f]"
-                  >
-                    <option value="low">Priority: Low</option>
-                    <option value="normal">Priority: Normal</option>
-                    <option value="high">Priority: High</option>
-                  </select>
+                    onChange={handlePriorityChange}
+                    menuMinWidth={148}
+                    options={[
+                      { value: 'low', label: 'Low Priority', dotColor: 'bg-slate-500' },
+                      {
+                        value: 'normal',
+                        label: 'Normal Priority',
+                        dotColor: 'bg-indigo-400',
+                      },
+                      { value: 'high', label: 'High Priority', dotColor: 'bg-red-400' },
+                    ]}
+                  />
 
-                  {/* Labels Strip */}
+                  {/* Labels */}
                   <div className="flex flex-wrap items-center gap-1">
                     {(selectedTicket.tags || []).map((tg) => (
                       <button
                         key={tg}
                         type="button"
                         onClick={() => handleToggleTag(tg)}
-                        className="inline-flex items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#d6dbe6] hover:bg-red-500/15 hover:text-red-200 cursor-pointer"
-                        title="Click to remove label"
+                        className="inline-flex items-center gap-1 rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[11px] text-[#c8ceda] hover:bg-red-500/15 hover:text-red-200 cursor-pointer"
+                        title="Remove label"
                       >
                         <Tag className="h-2.5 w-2.5" />
                         <span>{tg}</span>
-                        <X className="h-2.5 w-2.5 opacity-70" />
+                        <X className="h-2.5 w-2.5 opacity-60" />
                       </button>
                     ))}
                     {labels
                       .filter((l) => !selectedTicket.tags?.includes(l.name))
-                      .slice(0, 4)
+                      .slice(0, 3)
                       .map((l) => (
                         <button
                           key={l.id}
                           type="button"
                           onClick={() => handleToggleTag(l.name)}
-                          className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/[0.12] px-2 py-0.5 text-[10px] text-[#6c7486] hover:text-white hover:border-white/25 cursor-pointer"
+                          className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[#636b7d] hover:bg-white/[0.04] hover:text-white cursor-pointer"
                         >
-                          + {l.name}
+                          +{l.name}
                         </button>
                       ))}
                   </div>
                 </div>
               </div>
 
-              {/* Scrollable Triage Body */}
+              {/* Scrollable Triage Content */}
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
-                {/* AI MODERATION VERDICT CARD */}
+                {/* FLATTENED AI MODERATION VERDICT CALLOUT (Left accent rail — zero concentric box-in-box nesting!) */}
                 {(selectedTicket.type === 'chat' ||
                   selectedTicket.type === 'player' ||
                   selectedTicket.aiAnalysis) && (
-                  <div className="rounded-2xl border border-indigo-400/30 bg-gradient-to-br from-indigo-500/[0.10] via-blue-600/[0.05] to-transparent p-4 space-y-3">
+                  <div className="rounded-r-xl border-l-2 border-l-indigo-400 bg-indigo-500/[0.055] px-4 py-3.5 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/20 border border-indigo-400/35 text-indigo-300">
-                          <Bot className="h-4 w-4" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-white">
-                              AI Moderation Verdict
-                            </span>
-                            {selectedTicket.aiAnalysis?.mode && (
-                              <StatusPill tone="indigo">
-                                {selectedTicket.aiAnalysis.mode === 'llm'
-                                  ? 'LLM Engine'
-                                  : 'Smart Heuristic'}
-                              </StatusPill>
-                            )}
-                            {typeof selectedTicket.aiAnalysis?.confidence === 'number' && (
-                              <StatusPill
-                                tone={
-                                  selectedTicket.aiAnalysis.confidence >= 0.8
-                                    ? 'crimson'
-                                    : 'amber'
-                                }
-                              >
-                                {Math.round(selectedTicket.aiAnalysis.confidence * 100)}%
-                                confidence
-                              </StatusPill>
-                            )}
-                            {selectedTicket.aiAnalysis?.severity && (
-                              <StatusPill tone="amber" className="capitalize">
-                                {selectedTicket.aiAnalysis.severity} severity
-                              </StatusPill>
-                            )}
-                          </div>
-                        </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Bot className="h-4 w-4 text-indigo-300" />
+                        <span className="text-xs font-semibold text-[#f4f5f7]">
+                          AI Verdict
+                        </span>
+                        {selectedTicket.aiAnalysis && (
+                          <span className="font-mono text-[11px] text-[#98a0b3]">
+                            {typeof selectedTicket.aiAnalysis.confidence === 'number'
+                              ? `${Math.round(selectedTicket.aiAnalysis.confidence * 100)}% confidence`
+                              : ''}
+                            {selectedTicket.aiAnalysis.severity
+                              ? ` · ${selectedTicket.aiAnalysis.severity} severity`
+                              : ''}
+                            {selectedTicket.aiAnalysis.mode
+                              ? ` · ${selectedTicket.aiAnalysis.mode === 'llm' ? 'LLM' : 'Heuristic'}`
+                              : ''}
+                          </span>
+                        )}
                       </div>
 
-                      <PillButton
-                        variant="ghost"
-                        size="xs"
-                        loading={aiBusy}
-                        icon={<Sparkles className="h-3 w-3 text-indigo-300" />}
+                      <button
+                        type="button"
+                        disabled={aiBusy}
                         onClick={handleRunAI}
+                        className="inline-flex items-center gap-1 text-[11.5px] text-indigo-300 hover:text-white cursor-pointer disabled:opacity-50"
                       >
-                        {selectedTicket.aiAnalysis ? 'Re-Analyze' : 'Run AI Analysis'}
-                      </PillButton>
+                        <Sparkles className="h-3 w-3" />
+                        <span>
+                          {selectedTicket.aiAnalysis ? 'Re-Analyze' : 'Run Analysis'}
+                        </span>
+                      </button>
                     </div>
 
                     {selectedTicket.aiAnalysis && !selectedTicket.aiAnalysis.dismissed ? (
                       <>
-                        <p className="text-xs text-[#e5e7eb] leading-relaxed">
+                        <p className="text-[12.5px] text-[#e6e9ef] leading-relaxed">
                           {selectedTicket.aiAnalysis.analysis}
                         </p>
 
                         {(recType ||
                           selectedTicket.aiAnalysis.recommendedPunishmentName) && (
-                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.09] bg-black/25 px-3.5 py-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.07]">
                             <div className="text-xs">
-                              <span className="text-[#a1a8b8]">Recommended Sanction: </span>
+                              <span className="text-[#98a0b3]">Recommendation: </span>
                               <strong className="text-white">
                                 {selectedTicket.aiAnalysis.recommendedPunishmentName ||
                                   recType?.name}
                               </strong>
                               {selectedTicket.aiAnalysis.recommendedReason && (
-                                <span className="block font-mono text-[11px] text-[#6c7486] mt-0.5">
-                                  &ldquo;{selectedTicket.aiAnalysis.recommendedReason}&rdquo;
+                                <span className="ml-2 font-mono text-[11px] text-[#8e96a8]">
+                                  — {selectedTicket.aiAnalysis.recommendedReason}
                                 </span>
                               )}
                             </div>
 
-                            {String(selectedTicket.status).toLowerCase() !== 'closed' && (
+                            {String(selectedTicket.status).toLowerCase() !==
+                              'closed' && (
                               <div className="flex items-center gap-2">
                                 <PillButton
                                   variant="danger"
-                                  size="sm"
+                                  size="xs"
                                   loading={aiBusy}
-                                  icon={<Gavel className="h-3.5 w-3.5" />}
+                                  icon={<Gavel className="h-3 w-3" />}
                                   onClick={handleApplyAIPunishment}
                                 >
-                                  Apply Recommended Punishment
+                                  Apply Recommended Sanction
                                 </PillButton>
                                 <PillButton
                                   variant="ghost"
-                                  size="sm"
+                                  size="xs"
                                   loading={aiBusy}
                                   onClick={handleDismissAndResolve}
                                 >
@@ -1036,31 +1238,30 @@ export function TicketsPage() {
                         )}
                       </>
                     ) : (
-                      <p className="text-xs text-[#a1a8b8]">
+                      <p className="text-xs text-[#98a0b3]">
                         {selectedTicket.aiAnalysis?.dismissed
-                          ? 'AI recommendation was dismissed by a moderator. Click Re-Analyze to run again.'
-                          : 'Click "Run AI Analysis" to evaluate chat evidence, flag offending lines, and recommend an OrbitalSMP sanction.'}
+                          ? 'AI recommendation dismissed. Click Re-Analyze to evaluate again.'
+                          : 'Click Run Analysis to inspect attached evidence and suggest an OrbitalSMP sanction.'}
                       </p>
                     )}
                   </div>
                 )}
 
-                {/* ATTACHED CHAT TRANSCRIPT (with inline AI flagged highlights!) */}
+                {/* ATTACHED CHAT TRANSCRIPT (Code-diff style left highlight on flagged lines) */}
                 {Array.isArray(selectedTicket.chatMessages) &&
                   selectedTicket.chatMessages.length > 0 && (
-                    <div className="rounded-2xl border border-white/[0.08] bg-[#090c10] overflow-hidden">
-                      <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-2 text-[11px] text-[#a1a8b8]">
-                        <span className="font-semibold">
-                          Attached Chat Transcript ({selectedTicket.chatMessages.length}{' '}
-                          messages)
+                    <div className="rounded-xl border border-white/[0.07] bg-[#080a0e] overflow-hidden">
+                      <div className="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2 text-[11px] text-[#98a0b3]">
+                        <span className="font-medium">
+                          Chat Transcript ({selectedTicket.chatMessages.length} lines)
                         </span>
                         {flaggedIndices.size > 0 && (
-                          <StatusPill tone="crimson">
-                            {flaggedIndices.size} flagged line(s)
-                          </StatusPill>
+                          <span className="font-mono text-red-300">
+                            {flaggedIndices.size} flagged
+                          </span>
                         )}
                       </div>
-                      <div className="p-3 font-mono text-xs space-y-1 max-h-64 overflow-y-auto">
+                      <div className="py-1.5 font-mono text-xs max-h-60 overflow-y-auto">
                         {selectedTicket.chatMessages.map((cm, idx) => {
                           const isFlagged = flaggedIndices.has(idx);
                           const isSuspect =
@@ -1071,20 +1272,20 @@ export function TicketsPage() {
                           return (
                             <div
                               key={idx}
-                              className={`flex items-start gap-2.5 rounded-lg px-2.5 py-1 ${
+                              className={`flex items-start gap-2.5 px-3.5 py-1 ${
                                 isFlagged
-                                  ? 'bg-red-500/18 border border-red-500/35 text-red-100'
+                                  ? 'border-l-2 border-l-red-400 bg-red-500/[0.09] text-red-100'
                                   : isSuspect
-                                    ? 'bg-amber-500/[0.07]'
+                                    ? 'bg-white/[0.02]'
                                     : ''
                               }`}
                             >
-                              <span className="text-[#6c7486] shrink-0">
+                              <span className="text-[#636b7d] shrink-0">
                                 {formatTerminalClock(cm.timestamp)}
                               </span>
                               {cm.sender && (
                                 <span
-                                  className={`font-semibold shrink-0 ${
+                                  className={`font-medium shrink-0 ${
                                     isFlagged
                                       ? 'text-red-300'
                                       : isSuspect
@@ -1097,8 +1298,8 @@ export function TicketsPage() {
                               )}
                               <span className="break-all flex-1">{cm.content}</span>
                               {isFlagged && (
-                                <span className="rounded bg-red-500/30 px-1.5 py-0.5 text-[9px] font-bold uppercase text-red-200 shrink-0">
-                                  FLAGGED
+                                <span className="text-[10px] font-semibold uppercase text-red-300 shrink-0">
+                                  FLAG
                                 </span>
                               )}
                             </div>
@@ -1108,24 +1309,24 @@ export function TicketsPage() {
                     </div>
                   )}
 
-                {/* CONVERSATION & INTERNAL STAFF NOTES */}
+                {/* CONVERSATION & STAFF NOTES */}
                 <div className="space-y-2.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7486]">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#636b7d]">
                     Activity & Replies
                   </div>
 
                   {(selectedTicket.replies || []).map((rp) => (
                     <div
                       key={rp.id}
-                      className={`rounded-2xl border p-3.5 ${
+                      className={`rounded-xl px-4 py-3 ${
                         rp.staff
-                          ? 'border-indigo-500/25 bg-indigo-500/[0.06]'
-                          : 'border-white/[0.07] bg-white/[0.025]'
+                          ? 'bg-indigo-500/[0.06] ring-1 ring-indigo-400/20'
+                          : 'glass-well'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="flex items-center justify-between gap-2 mb-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-white">
+                          <span className="text-xs font-semibold text-[#f4f5f7]">
                             {rp.name || (rp.staff ? 'Staff' : 'Player')}
                           </span>
                           {rp.staff && <StatusPill tone="indigo">Staff</StatusPill>}
@@ -1133,27 +1334,33 @@ export function TicketsPage() {
                             <StatusPill tone="neutral">{rp.action}</StatusPill>
                           )}
                         </div>
-                        <span className="font-mono text-[10px] text-[#6c7486]">
+                        <span className="font-mono text-[10.5px] text-[#636b7d]">
                           {formatTimestamp(rp.created)}
                         </span>
                       </div>
-                      <p className="text-xs text-[#e5e7eb] whitespace-pre-wrap leading-relaxed">
+                      <p className="text-[12.5px] text-[#e6e9ef] whitespace-pre-wrap leading-relaxed">
                         {rp.content}
                       </p>
+                      {Array.isArray((rp as any).attachments) &&
+                        (rp as any).attachments.length > 0 && (
+                          <div className="mt-2.5">
+                            <EvidenceGallery items={(rp as any).attachments} />
+                          </div>
+                        )}
                     </div>
                   ))}
 
                   {(selectedTicket.notes || []).map((nt) => (
                     <div
                       key={nt.id}
-                      className="rounded-2xl border border-amber-500/25 bg-amber-500/[0.07] p-3.5"
+                      className="rounded-r-xl border-l-2 border-l-amber-400 bg-amber-500/[0.06] px-4 py-3"
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
                           <StickyNote className="h-3.5 w-3.5" />
-                          <span>{nt.issuerName} · Internal Staff Note</span>
+                          <span>{nt.issuerName} · Internal Note</span>
                         </div>
-                        <span className="font-mono text-[10px] text-amber-300/70">
+                        <span className="font-mono text-[10.5px] text-amber-300/70">
                           {formatTimestamp(nt.date)}
                         </span>
                       </div>
@@ -1165,20 +1372,20 @@ export function TicketsPage() {
                 </div>
               </div>
 
-              {/* Bottom Composer + Quick Response Macros */}
+              {/* Bottom Unobstructed Composer */}
               <form
                 onSubmit={handleSendComposer}
-                className="border-t border-white/[0.08] bg-white/[0.015] px-5 py-3 space-y-2 shrink-0"
+                className="border-t border-white/[0.065] bg-white/[0.012] px-5 py-3 space-y-2 shrink-0"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => setComposerMode('reply')}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer ${
                         composerMode === 'reply'
-                          ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/35'
-                          : 'text-[#6c7486] hover:text-white'
+                          ? 'bg-white/[0.09] text-white'
+                          : 'text-[#636b7d] hover:text-white'
                       }`}
                     >
                       <MessageSquare className="h-3 w-3" />
@@ -1187,20 +1394,31 @@ export function TicketsPage() {
                     <button
                       type="button"
                       onClick={() => setComposerMode('note')}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer ${
                         composerMode === 'note'
-                          ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
-                          : 'text-[#6c7486] hover:text-white'
+                          ? 'bg-amber-500/18 text-amber-200'
+                          : 'text-[#636b7d] hover:text-white'
                       }`}
                     >
                       <StickyNote className="h-3 w-3" />
                       <span>Internal Note</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAttachBox((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                        showAttachBox || replyAttachmentUrl
+                          ? 'bg-emerald-500/18 text-emerald-200'
+                          : 'text-[#636b7d] hover:text-white'
+                      }`}
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>{replyAttachmentUrl ? '1 Attached' : 'Attach'}</span>
+                    </button>
                   </div>
 
-                  {/* Quick Responses Pills */}
                   {quickCats.length > 0 && (
-                    <div className="flex items-center gap-1 overflow-x-auto">
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                       <Zap className="h-3 w-3 text-amber-400 shrink-0" />
                       {quickCats
                         .flatMap((c) => c.actions || [])
@@ -1212,7 +1430,7 @@ export function TicketsPage() {
                             onClick={() =>
                               handleQuickAction(act.id, act.message, act.closeTicket)
                             }
-                            className="rounded-full border border-white/[0.09] bg-white/[0.03] px-2.5 py-0.5 text-[10px] text-[#a1a8b8] hover:bg-white/[0.08] hover:text-white whitespace-nowrap cursor-pointer"
+                            className="rounded-md bg-white/[0.04] px-2 py-0.5 text-[10.5px] text-[#98a0b3] hover:bg-white/[0.08] hover:text-white whitespace-nowrap cursor-pointer"
                           >
                             {act.name}
                           </button>
@@ -1220,6 +1438,16 @@ export function TicketsPage() {
                     </div>
                   )}
                 </div>
+
+                {showAttachBox && (
+                  <EvidenceUploader
+                    uploadType="ticket"
+                    compact
+                    value={replyAttachmentUrl}
+                    onChange={setReplyAttachmentUrl}
+                    onUploaded={(file) => setReplyAttachmentMeta(file)}
+                  />
+                )}
 
                 <div className="flex items-end gap-2">
                   <textarea
@@ -1231,10 +1459,10 @@ export function TicketsPage() {
                       composerMode === 'note'
                         ? 'Write an internal note visible only to staff…'
                         : selectedTicket.locked
-                          ? 'Ticket is resolved/locked — reopen to reply or switch to Internal Note.'
+                          ? 'Ticket is resolved — reopen to reply or leave an Internal Note.'
                           : 'Write a reply to the player…'
                     }
-                    className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs resize-none"
+                    className="flex-1 rounded-xl glass-input px-3.5 py-2 text-xs"
                   />
                   <PillButton
                     type="submit"
@@ -1242,7 +1470,7 @@ export function TicketsPage() {
                     size="md"
                     loading={sending}
                     disabled={
-                      !draft.trim() ||
+                      (!draft.trim() && !replyAttachmentUrl.trim()) ||
                       (selectedTicket.locked && composerMode === 'reply')
                     }
                     icon={<Send className="h-3.5 w-3.5" />}
@@ -1253,14 +1481,56 @@ export function TicketsPage() {
               </form>
             </>
           )}
-        </GlassPanel>
-      </div>
+        </div>
+      </GlassPanel>
+
+      {/* Keyboard Shortcuts Reference Modal */}
+      <Modal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        title="Triage Keyboard Shortcuts"
+        subtitle="Navigate and clear reports without leaving the keyboard"
+        footer={
+          <PillButton
+            variant="primary"
+            size="sm"
+            onClick={() => setShortcutsOpen(false)}
+          >
+            Done
+          </PillButton>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          {[
+            { keys: ['J', 'K'], label: 'Next / previous report' },
+            { keys: ['X'], label: 'Toggle bulk selection' },
+            { keys: ['C'], label: 'Claim / unclaim report' },
+            { keys: ['R'], label: 'Resolve or reopen report' },
+            { keys: ['P'], label: 'Open Punish drawer' },
+            { keys: ['/'], label: 'Focus queue search' },
+            { keys: ['⌘', 'K'], label: 'Global Spotlight' },
+            { keys: ['?'], label: 'Show shortcuts help' },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="flex items-center justify-between gap-2 rounded-xl glass-well px-3 py-2.5"
+            >
+              <span className="text-[#d6dbe6]">{item.label}</span>
+              <div className="flex items-center gap-1 shrink-0">
+                {item.keys.map((k) => (
+                  <Kbd key={k}>{k}</Kbd>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </Modal>
 
       {/* Create Ticket / Report Modal */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Create Report or Ticket"
+        title="New Report or Ticket"
         subtitle="Open a manual moderation report or support ticket."
         footer={
           <>
@@ -1281,20 +1551,25 @@ export function TicketsPage() {
       >
         <form onSubmit={handleCreateTicket} className="space-y-3.5">
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">Category</label>
-            <select
+            <label className="block text-xs text-[#98a0b3] mb-1">Category</label>
+            <GlassSelect
               value={newType}
-              onChange={(e) => setNewType(e.target.value as any)}
-              className="w-full rounded-xl glass-input px-3.5 py-2 text-xs bg-[#12161f]"
-            >
-              <option value="chat">Chat Report</option>
-              <option value="player">Game / Player Report</option>
-              <option value="support">General Support</option>
-              <option value="bug">Bug Report</option>
-            </select>
+              onChange={(v) => setNewType(v as any)}
+              className="w-full"
+              options={[
+                { value: 'chat', label: 'Chat Report', dotColor: 'bg-indigo-400' },
+                {
+                  value: 'player',
+                  label: 'Game / Player Report',
+                  dotColor: 'bg-amber-400',
+                },
+                { value: 'support', label: 'General Support', dotColor: 'bg-blue-400' },
+                { value: 'bug', label: 'Bug Report', dotColor: 'bg-emerald-400' },
+              ]}
+            />
           </div>
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">Subject</label>
+            <label className="block text-xs text-[#98a0b3] mb-1">Subject</label>
             <input
               type="text"
               required
@@ -1307,7 +1582,7 @@ export function TicketsPage() {
           {(newType === 'chat' || newType === 'player') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">
+                <label className="block text-xs text-[#98a0b3] mb-1">
                   Reported Username
                 </label>
                 <input
@@ -1319,7 +1594,7 @@ export function TicketsPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs text-[#a1a8b8] mb-1">
+                <label className="block text-xs text-[#98a0b3] mb-1">
                   Reported UUID (optional)
                 </label>
                 <input
@@ -1333,7 +1608,7 @@ export function TicketsPage() {
             </div>
           )}
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">
+            <label className="block text-xs text-[#98a0b3] mb-1">
               Details / Evidence
             </label>
             <textarea

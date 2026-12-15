@@ -1,6 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
-import { isBedrockPlayer, mcAvatarUrl, mcBodyUrl } from '../../lib/format';
+import {
+  mcAvatarUrl,
+  mcBodyUrl,
+  mcPixelAvatarDataUri,
+  resolveMcSkinTarget,
+} from '../../lib/format';
 
 export function GlassPanel({
   children,
@@ -21,12 +26,12 @@ export function GlassPanel({
 export type Tone = 'neutral' | 'emerald' | 'crimson' | 'amber' | 'indigo' | 'blue';
 
 const toneStyles: Record<Tone, string> = {
-  neutral: 'bg-white/[0.045] text-[#a1a8b8] border-white/[0.09]',
-  emerald: 'bg-emerald-500/12 text-emerald-400 border-emerald-500/25',
-  crimson: 'bg-red-500/12 text-red-400 border-red-500/25',
-  amber: 'bg-amber-500/12 text-amber-300 border-amber-500/25',
-  indigo: 'bg-indigo-500/14 text-indigo-300 border-indigo-500/30',
-  blue: 'bg-blue-500/14 text-blue-300 border-blue-500/28',
+  neutral: 'bg-white/[0.04] text-[#98a0b3] border-white/[0.08]',
+  emerald: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/22',
+  crimson: 'bg-red-500/10 text-red-300 border-red-500/22',
+  amber: 'bg-amber-500/10 text-amber-300 border-amber-500/22',
+  indigo: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/26',
+  blue: 'bg-blue-500/12 text-blue-300 border-blue-500/24',
 };
 
 export function StatusPill({
@@ -57,7 +62,7 @@ export function StatusPill({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-4 ${toneStyles[tone]} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-[6px] border px-1.5 py-0.5 text-[11px] font-medium leading-4 ${toneStyles[tone]} ${className}`}
     >
       {dot && (
         <span className="relative flex h-1.5 w-1.5 shrink-0">
@@ -84,31 +89,38 @@ export function RiskBadge({
   points?: number;
 }) {
   const norm = (level || 'clean').toLowerCase();
+  const pts = points ?? 0;
+  const isClean = norm !== 'habitual' && norm !== 'severe' && norm !== 'medium' && pts <= 0;
+
+  // 95% Achromatic Baseline: "Clean" renders quietly without neon pill clutter so flagged offenders pop instantly
+  if (isClean) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] text-[#636b7d]">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/55" />
+        <span>{category}: Clean</span>
+      </span>
+    );
+  }
+
   const tone: Tone =
     norm === 'habitual' || norm === 'severe'
       ? 'crimson'
       : norm === 'medium'
         ? 'amber'
-        : (points ?? 0) > 0
-          ? 'blue'
-          : 'emerald';
+        : 'blue';
 
   const label =
     norm === 'habitual'
       ? 'Habitual'
       : norm === 'medium'
         ? 'Medium'
-        : (points ?? 0) > 0
-          ? 'Low'
-          : 'Clean';
+        : 'Low';
 
   return (
     <StatusPill tone={tone}>
-      <span className="opacity-75">{category}:</span>
+      <span className="opacity-75">{category}</span>
       <span>{label}</span>
-      {typeof points === 'number' && points > 0 && (
-        <span className="font-mono text-[10px] opacity-85">({points}pt)</span>
-      )}
+      {pts > 0 && <span className="font-mono text-[10px] opacity-85">{pts}pt</span>}
     </StatusPill>
   );
 }
@@ -128,49 +140,67 @@ export function McAvatar({
   online?: boolean;
   className?: string;
 }) {
-  const [failed, setFailed] = useState(false);
-  const key = uuid || username || 'MHF_Steve';
-  const src = failed
-    ? mcAvatarUrl('MHF_Steve', size * 2)
-    : body
-      ? mcBodyUrl(key, size * 2)
-      : mcAvatarUrl(key, Math.max(64, size * 2));
+  const [remoteLoaded, setRemoteLoaded] = useState(false);
+  const [remoteFailed, setRemoteFailed] = useState(false);
+
+  const skinTarget = useMemo(
+    () => resolveMcSkinTarget(uuid, username),
+    [uuid, username],
+  );
+  const pixelFallbackUri = useMemo(
+    () => mcPixelAvatarDataUri(username || uuid || 'Steve', body),
+    [username, uuid, body],
+  );
+  const remoteSrc = useMemo(
+    () =>
+      body
+        ? mcBodyUrl(skinTarget, Math.max(128, size * 2))
+        : mcAvatarUrl(skinTarget, Math.max(64, size * 2)),
+    [body, skinTarget, size],
+  );
 
   useEffect(() => {
-    setFailed(false);
-  }, [uuid, username]);
+    setRemoteLoaded(false);
+    setRemoteFailed(false);
+  }, [remoteSrc]);
 
-  const bedrock = isBedrockPlayer(username, uuid);
+  const imgShapeClass = body
+    ? 'object-contain drop-shadow-[0_12px_20px_rgba(0,0,0,0.72)]'
+    : 'rounded-[7px] object-cover ring-1 ring-white/12 bg-[#141925]';
 
   return (
     <div
       className={`relative shrink-0 select-none ${className}`}
-      style={{ width: size, height: body ? Math.round(size * 2.1) : size }}
+      style={{ width: size, height: body ? Math.round(size * 2) : size }}
     >
-      <img
-        src={src}
-        alt={username || 'Player'}
-        onError={() => setFailed(true)}
-        loading="lazy"
-        className={`h-full w-full ${
-          body ? 'object-contain drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)]' : 'rounded-lg object-cover ring-1 ring-white/12 bg-white/[0.04]'
-        }`}
-      />
-      {typeof online === 'boolean' && !body && (
-        <span
-          title={online ? 'Online in-game' : 'Offline'}
-          className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0c0f14] ${
-            online ? 'bg-emerald-400' : 'bg-slate-600'
+      {!remoteLoaded && (
+        <img
+          src={pixelFallbackUri}
+          alt={username || 'Player'}
+          style={{ imageRendering: 'pixelated' }}
+          className={`h-full w-full ${imgShapeClass}`}
+        />
+      )}
+      {!remoteFailed && (
+        <img
+          src={remoteSrc}
+          alt={username || 'Player'}
+          onLoad={() => setRemoteLoaded(true)}
+          onError={() => setRemoteFailed(true)}
+          loading="lazy"
+          style={{ imageRendering: 'pixelated' }}
+          className={`h-full w-full ${imgShapeClass} ${
+            remoteLoaded ? 'block' : 'hidden'
           }`}
         />
       )}
-      {bedrock && !body && size >= 28 && (
+      {typeof online === 'boolean' && !body && (
         <span
-          title="Bedrock / Floodgate Player"
-          className="absolute -top-1 -left-1 rounded bg-indigo-600 px-1 text-[8px] font-bold uppercase tracking-wider text-white shadow"
-        >
-          BE
-        </span>
+          title={online ? 'Online in-game' : 'Offline'}
+          className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#090b10] ${
+            online ? 'bg-emerald-400' : 'bg-[#424959]'
+          }`}
+        />
       )}
     </div>
   );
@@ -179,7 +209,7 @@ export function McAvatar({
 export function Kbd({ children, className = '' }: { children: React.ReactNode; className?: string }) {
   return (
     <kbd
-      className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-md border border-white/[0.12] bg-white/[0.05] px-1.5 font-mono text-[10px] font-medium text-[#a1a8b8] ${className}`}
+      className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] border border-white/[0.11] bg-white/[0.04] px-1 font-mono text-[10px] font-medium text-[#8e96a8] ${className}`}
     >
       {children}
     </kbd>
@@ -215,25 +245,25 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <div
-        className="fixed inset-0 bg-black/65 backdrop-blur-sm"
+        className="fixed inset-0 bg-black/68 backdrop-blur-[3px]"
         onClick={onClose}
       />
       <div
         className={`relative z-10 w-full ${maxWidth} glass-surface-elevated rounded-2xl overflow-hidden animate-panel-in flex flex-col max-h-[88vh]`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] px-6 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-white/[0.075] px-6 py-4">
           <div>
-            <h3 className="text-base font-semibold text-[#f4f5f7]">{title}</h3>
+            <h3 className="text-[15px] font-semibold text-[#f4f5f7] tracking-tight">{title}</h3>
             {subtitle && (
-              <p className="mt-0.5 text-xs text-[#a1a8b8]">{subtitle}</p>
+              <p className="mt-0.5 text-xs text-[#98a0b3]">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-[#6c7486] hover:bg-white/[0.07] hover:text-white transition-colors"
+            className="rounded-lg p-1.5 text-[#636b7d] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
             aria-label="Close"
           >
             <X className="h-4 w-4" />
@@ -241,7 +271,7 @@ export function Modal({
         </div>
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2.5 border-t border-white/[0.08] bg-white/[0.015] px-6 py-3.5">
+          <div className="flex items-center justify-end gap-2.5 border-t border-white/[0.075] bg-white/[0.015] px-6 py-3.5">
             {footer}
           </div>
         )}
@@ -262,13 +292,13 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center py-14 px-6 text-center">
-      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.03] text-[#a1a8b8]">
+    <div className="flex flex-col items-center justify-center py-12 px-6 text-center">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-white/[0.035] text-[#98a0b3] ring-1 ring-white/[0.07]">
         {icon}
       </div>
-      <h4 className="text-sm font-medium text-[#f4f5f7]">{title}</h4>
+      <h4 className="text-[13px] font-medium text-[#f4f5f7]">{title}</h4>
       {description && (
-        <p className="mt-1 max-w-sm text-xs text-[#6c7486] leading-relaxed">
+        <p className="mt-1 max-w-sm text-xs text-[#636b7d] leading-relaxed">
           {description}
         </p>
       )}

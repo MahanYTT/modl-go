@@ -19,7 +19,7 @@ import {
 } from '../lib/api';
 import { useWorkstation } from '../lib/context';
 import { PillButton } from '../components/ui/PillButton';
-import { GlassPanel, StatusPill } from '../components/ui/Primitives';
+import { GlassPanel } from '../components/ui/Primitives';
 
 export function AuthPage({
   mode = 'login',
@@ -59,13 +59,14 @@ export function AuthPage({
   const [inviteUsername, setInviteUsername] = useState('');
   const [twoFaDone, setTwoFaDone] = useState(false);
 
+  const brandTitle = publicSettings?.serverDisplayName || 'OrbitalSMP';
+
   useEffect(() => {
     if (mode === 'register' || publicSettings?.serverExists === false) {
       setActiveMode('register');
     }
   }, [mode, publicSettings?.serverExists]);
 
-  // Handle /verify?token=...
   useEffect(() => {
     if (mode !== 'verify' || !queryToken) return;
     let cancelled = false;
@@ -86,7 +87,7 @@ export function AuthPage({
           return;
         }
         if (!cancelled) {
-          setInfoMsg('Email verified! You may now sign in.');
+          setInfoMsg('Email verified. You may now sign in.');
           setActiveMode('login');
         }
       } catch (err: any) {
@@ -100,7 +101,6 @@ export function AuthPage({
     };
   }, [mode, queryToken, refreshAuth, navigate]);
 
-  // Handle /accept-invitation?token=...
   useEffect(() => {
     if (mode !== 'accept-invite' || !queryToken) return;
     apiFetch<any>(
@@ -125,7 +125,7 @@ export function AuthPage({
         body: { email: email.trim(), password },
       });
       await refreshAuth();
-      toast({ title: 'Welcome back to Modl Workstation' });
+      toast({ title: `Welcome back to ${brandTitle}` });
       navigate('/');
     } catch (err: any) {
       setError(err?.message || 'Invalid email or password');
@@ -220,13 +220,13 @@ export function AuthPage({
             body: { newPassword: adminPassword },
           });
         } catch {
-          // If SMTP verification is required before session creation
+          // ignore if verification pending
         }
       }
       await refreshAuth();
       toast({
         title: `${serverName} initialized`,
-        description: 'Self-hosted workspace ready.',
+        description: 'Orbital Control workspace ready.',
       });
       navigate('/');
     } catch (err: any) {
@@ -255,7 +255,7 @@ export function AuthPage({
         }).catch(() => {});
       }
       await refreshAuth();
-      toast({ title: 'Staff invitation accepted!' });
+      toast({ title: 'Staff invitation accepted' });
       navigate('/');
     } catch (err: any) {
       setError(err?.message || 'Failed to accept invitation');
@@ -272,7 +272,7 @@ export function AuthPage({
         method: 'POST',
       });
       setTwoFaDone(true);
-      toast({ title: 'In-game 2FA session verified!' });
+      toast({ title: 'In-game 2FA session verified' });
     } catch (err: any) {
       setError(err?.message || '2FA verification failed or token expired');
     } finally {
@@ -280,49 +280,40 @@ export function AuthPage({
     }
   };
 
-  const brandTitle = publicSettings?.serverDisplayName || 'OrbitalSMP';
-
   return (
     <div className="workstation-mesh min-h-screen w-full flex flex-col items-center justify-center p-4 relative overflow-hidden">
-      {/* Subtle Ambient Mesh Glows */}
-      <div className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 h-96 w-[620px] rounded-full bg-indigo-600/15 blur-[130px]" />
-      <div className="pointer-events-none absolute bottom-0 right-10 h-64 w-64 rounded-full bg-blue-600/10 blur-[110px]" />
-
-      <div className="w-full max-w-[430px] relative z-10 animate-panel-in">
-        {/* Top Brand Badge */}
+      <div className="w-full max-w-[410px] relative z-10 animate-panel-in">
+        {/* Top Brand Emblem */}
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-400/30 bg-indigo-500/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]">
+          <div className="mb-3.5 flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-500/16 ring-1 ring-indigo-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]">
             {publicSettings?.panelIconUrl ? (
               <img
                 src={publicSettings.panelIconUrl}
                 alt={brandTitle}
-                className="h-8 w-8 rounded-lg object-cover"
+                className="h-7 w-7 rounded-lg object-cover"
               />
             ) : (
-              <Shield className="h-6 w-6 text-indigo-300" />
+              <Shield className="h-5 w-5 text-indigo-300" />
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-white">
-              {brandTitle}
-            </h1>
-            <StatusPill tone="indigo">Self-Hosted</StatusPill>
-          </div>
-          <p className="mt-1 text-xs text-[#a1a8b8]">
-            Desktop-class Minecraft moderation & triage workstation
+          <h1 className="text-xl font-semibold tracking-tight text-[#f4f5f7]">
+            {brandTitle}
+          </h1>
+          <p className="mt-1 text-xs text-[#98a0b3]">
+            Moderation & Triage Control Plane
           </p>
         </div>
 
         <GlassPanel elevated className="p-6 sm:p-7 space-y-5">
           {error && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+            <div className="flex items-start gap-2.5 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
               <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
           {infoMsg && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
               <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
             </div>
@@ -335,13 +326,13 @@ export function AuthPage({
                 <h2 className="text-base font-semibold text-white">
                   In-Game Staff 2FA Verification
                 </h2>
-                <p className="mt-1 text-xs text-[#a1a8b8]">
+                <p className="mt-1 text-xs text-[#98a0b3]">
                   Confirm your current IP session to unlock in-game moderation commands on{' '}
                   {brandTitle}.
                 </p>
               </div>
               {twoFaDone ? (
-                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/12 p-3 text-xs text-emerald-300">
+                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/12 p-3 text-xs text-emerald-300">
                   Verified! You can return to Minecraft now.
                 </div>
               ) : (
@@ -362,14 +353,14 @@ export function AuthPage({
                 <h2 className="text-base font-semibold text-white">
                   Accept Staff Invitation
                 </h2>
-                <p className="mt-0.5 text-xs text-[#a1a8b8]">
+                <p className="mt-0.5 text-xs text-[#98a0b3]">
                   {inviteInfo?.email
                     ? `Joining as ${inviteInfo.email} (${inviteInfo.role || 'Staff'})`
-                    : 'Complete your staff profile to access the workstation.'}
+                    : 'Complete your staff profile to access Orbital Control.'}
                 </p>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                   Display Username
                 </label>
                 <input
@@ -382,7 +373,7 @@ export function AuthPage({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                   Set Password (optional, min 8 chars)
                 </label>
                 <input
@@ -406,22 +397,21 @@ export function AuthPage({
               </PillButton>
             </form>
           ) : activeMode === 'register' ? (
-            /* INITIAL SERVER SETUP / REGISTRATION */
             <form onSubmit={handleRegisterServer} className="space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-white">
-                  Initialize Self-Hosted Server
+                  Initialize Network Control
                 </h2>
-                <p className="mt-0.5 text-xs text-[#a1a8b8]">
+                <p className="mt-0.5 text-xs text-[#98a0b3]">
                   Configure your primary Minecraft network & Super Admin account.
                 </p>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                   Network Display Name
                 </label>
                 <div className="relative">
-                  <Server className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+                  <Server className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
                   <input
                     type="text"
                     required
@@ -433,7 +423,7 @@ export function AuthPage({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                   Panel Host / Domain
                 </label>
                 <input
@@ -441,16 +431,16 @@ export function AuthPage({
                   required
                   value={customDomain}
                   onChange={(e) => setCustomDomain(e.target.value)}
-                  placeholder="mod.orbitalsmp.com"
+                  placeholder="panel.orbitalsmp.com"
                   className="w-full rounded-xl glass-input px-3.5 py-2.5 font-mono text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                   Super Admin Email
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
                   <input
                     type="email"
                     required
@@ -462,11 +452,11 @@ export function AuthPage({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                   Super Admin Password (min 8 chars)
                 </label>
                 <div className="relative">
-                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
                   <input
                     type="password"
                     minLength={8}
@@ -485,23 +475,22 @@ export function AuthPage({
                 className="w-full"
                 rightIcon={<ArrowRight className="h-4 w-4" />}
               >
-                Bootstrap Workstation
+                Bootstrap Control Plane
               </PillButton>
               {serverExists && (
                 <button
                   type="button"
                   onClick={() => setActiveMode('login')}
-                  className="w-full text-center text-xs text-[#a1a8b8] hover:text-white cursor-pointer"
+                  className="w-full text-center text-xs text-[#98a0b3] hover:text-white cursor-pointer"
                 >
                   Already initialized? Sign in →
                 </button>
               )}
             </form>
           ) : (
-            /* STAFF SIGN-IN (PASSWORD / EMAIL OTP / PASSKEY) */
             <div className="space-y-4">
-              {/* Method Switcher */}
-              <div className="grid grid-cols-3 gap-1 rounded-full border border-white/[0.08] bg-white/[0.025] p-1">
+              {/* Segmented Auth Method Switcher */}
+              <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.075] bg-white/[0.025] p-1">
                 {[
                   { id: 'password' as const, label: 'Password', icon: KeyRound },
                   { id: 'otp' as const, label: 'Email Code', icon: Mail },
@@ -517,10 +506,10 @@ export function AuthPage({
                         setAuthTab(tab.id);
                         setError(null);
                       }}
-                      className={`flex items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-all cursor-pointer ${
+                      className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-all cursor-pointer ${
                         active
-                          ? 'bg-white/[0.1] text-white shadow-sm'
-                          : 'text-[#6c7486] hover:text-[#d6dbe6]'
+                          ? 'bg-white/[0.10] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
+                          : 'text-[#8e96a8] hover:text-white'
                       }`}
                     >
                       <Icon className="h-3.5 w-3.5" />
@@ -533,11 +522,11 @@ export function AuthPage({
               {authTab === 'password' && (
                 <form onSubmit={handlePasswordLogin} className="space-y-3.5">
                   <div>
-                    <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                    <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                       Staff Email
                     </label>
                     <div className="relative">
-                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
                       <input
                         type="email"
                         required
@@ -550,11 +539,11 @@ export function AuthPage({
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                    <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                       Password
                     </label>
                     <div className="relative">
-                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
                       <input
                         type="password"
                         required
@@ -574,7 +563,7 @@ export function AuthPage({
                     className="w-full mt-1"
                     rightIcon={<ArrowRight className="h-4 w-4" />}
                   >
-                    Sign In to Workstation
+                    Sign In
                   </PillButton>
                 </form>
               )}
@@ -583,11 +572,11 @@ export function AuthPage({
                 (!otpSent ? (
                   <form onSubmit={handleSendOtp} className="space-y-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                      <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                         Staff Email
                       </label>
                       <div className="relative">
-                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
                         <input
                           type="email"
                           required
@@ -612,7 +601,7 @@ export function AuthPage({
                 ) : (
                   <form onSubmit={handleVerifyOtp} className="space-y-3.5">
                     <div>
-                      <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
+                      <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
                         6-Digit Verification Code
                       </label>
                       <input
@@ -642,7 +631,7 @@ export function AuthPage({
                         setOtpSent(false);
                         setOtpCode('');
                       }}
-                      className="w-full text-center text-xs text-[#6c7486] hover:text-white cursor-pointer"
+                      className="w-full text-center text-xs text-[#636b7d] hover:text-white cursor-pointer"
                     >
                       Use a different email
                     </button>
@@ -652,14 +641,14 @@ export function AuthPage({
               {authTab === 'passkey' && (
                 <div className="space-y-3.5">
                   <div>
-                    <label className="block text-xs font-medium text-[#a1a8b8] mb-1.5">
-                      Staff Email (optional for discoverable passkeys)
+                    <label className="block text-xs font-medium text-[#98a0b3] mb-1.5">
+                      Staff Email (optional for resident passkeys)
                     </label>
                     <input
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Leave blank for resident passkey…"
+                      placeholder="Leave blank for discoverable passkey…"
                       className="w-full rounded-xl glass-input px-3.5 py-2.5 text-sm"
                     />
                   </div>
@@ -676,11 +665,11 @@ export function AuthPage({
                 </div>
               )}
 
-              <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between text-[11px] text-[#6c7486]">
+              <div className="pt-2.5 border-t border-white/[0.065] flex items-center justify-between text-xs text-[#636b7d]">
                 <button
                   type="button"
                   onClick={() => navigate('/portal')}
-                  className="hover:text-[#a1a8b8] transition-colors cursor-pointer"
+                  className="hover:text-[#c8ceda] transition-colors cursor-pointer"
                 >
                   Player Appeal Portal →
                 </button>
@@ -698,8 +687,8 @@ export function AuthPage({
           )}
         </GlassPanel>
 
-        <p className="mt-5 text-center font-mono text-[10px] text-[#6c7486]">
-          OrbitalSMP · Powered by self-hosted modl-go (AGPL-3.0, credits: modl.gg)
+        <p className="mt-5 text-center font-mono text-[10.5px] text-[#636b7d]">
+          {brandTitle} · Orbital Control Workstation
         </p>
       </div>
     </div>

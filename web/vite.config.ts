@@ -11,9 +11,13 @@ export default defineConfig({
     target: 'es2022',
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-          'icons-vendor': ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('node_modules/lucide-react')) return 'icons-vendor';
+          if (id.includes('node_modules/')) return 'react-vendor';
+          if (id.includes('/src/components/settings/') || id.includes('/src/pages/SettingsPage')) {
+            return 'settings-studio';
+          }
+          return undefined;
         },
       },
     },

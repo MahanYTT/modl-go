@@ -12,10 +12,11 @@ import {
 import { apiFetch } from '../../lib/api';
 import { useWorkstation } from '../../lib/context';
 import type { DurationDetail, PunishmentDurations, PunishmentType } from '../../lib/types';
+import { GlassCheckbox, GlassSelect } from '../ui/Controls';
 import { PillButton } from '../ui/PillButton';
-import { GlassPanel, Modal, StatusPill } from '../ui/Primitives';
+import { GlassPanel, McAvatar, Modal, StatusPill } from '../ui/Primitives';
 
-const DURATION_TYPES = [
+const DURATION_TYPE_OPTIONS = [
   { value: 'mute', label: 'mute' },
   { value: 'permanent_mute', label: 'permanent_mute' },
   { value: 'ban', label: 'ban' },
@@ -25,7 +26,20 @@ const DURATION_TYPES = [
   { value: 'blacklist', label: 'blacklist' },
 ];
 
-const DURATION_UNITS = ['minutes', 'hours', 'days'];
+const DURATION_UNIT_OPTIONS = [
+  { value: 'minutes', label: 'min' },
+  { value: 'hours', label: 'hrs' },
+  { value: 'days', label: 'days' },
+];
+
+const CATEGORY_EDITABLE_OPTIONS = [
+  { value: 'Social', label: 'Social' },
+  { value: 'Gameplay', label: 'Gameplay' },
+];
+
+const CATEGORY_ADMIN_OPTIONS = [
+  { value: 'Administrative', label: 'Administrative' },
+];
 
 function defaultMatrix(isBan: boolean): PunishmentDurations {
   const t = isBan ? 'ban' : 'mute';
@@ -191,7 +205,7 @@ export function PunishmentSettingsTab() {
     if (!editing || !editing.name.trim()) return;
     setSavingType(true);
     try {
-      // Enforce exact Title-Case category contract ("Administrative", "Social", "Gameplay")
+      // Exact Title-Case category contract ("Administrative", "Social", "Gameplay")
       const cat =
         editing.category === 'Administrative'
           ? 'Administrative'
@@ -281,10 +295,9 @@ export function PunishmentSettingsTab() {
     });
   };
 
-  // Exact modl-plugin-lite punish_gui.yml 9x6 chest slot mapping:
-  // Row 1 (9..17): slot 13 = Target Player Skull
-  // Row 4 (27..35): 28,29,30 = Social[0..2]; 31 = Divider; 32,33,34 = Gameplay[0..2]
-  // Row 5 (36..44): 37,38,39 = Social[3..5]; 40 = Divider; 41,42,43 = Gameplay[3..5]
+  // In-game 9x6 chest slot layout:
+  // Slot 13 = Target Player Skull
+  // Slots 28,29,30 & 37,38,39 = Social[0..5]; 31,40 = Divider; 32,33,34 & 41,42,43 = Gameplay[0..5]
   const slotMap = useMemo(() => {
     const m = new Map<number, PunishmentType>();
     const socialSlots = [28, 29, 30, 37, 38, 39];
@@ -303,10 +316,10 @@ export function PunishmentSettingsTab() {
             <Gamepad2 className="h-4 w-4 text-indigo-400" />
             <div>
               <h3 className="text-sm font-semibold text-white">
-                In-Game /punish Chest GUI Live Preview (punish_gui.yml)
+                In-Game /punish Chest GUI Layout
               </h3>
-              <p className="text-xs text-[#6c7486]">
-                Exact 9×6 Purpur/Paper inventory mapping · Left 3×2 = Social (6..11), Right 3×2 = Gameplay (12..17). Click any slot to edit.
+              <p className="text-xs text-[#636b7d]">
+                Live 9×6 inventory preview · Left 3×2 = Chat & Social, Right 3×2 = Game & Account. Click any active slot to configure its matrix.
               </p>
             </div>
           </div>
@@ -324,16 +337,16 @@ export function PunishmentSettingsTab() {
               icon={<RotateCcw className="h-3 w-3" />}
               onClick={handleResetDefaults}
             >
-              Reset 18 Defaults
+              Reset Defaults
             </PillButton>
           </div>
         </div>
 
         {showGuiPreview && (
-          <div className="mx-auto max-w-xl rounded-2xl border border-white/[0.1] bg-[#090c10] p-3.5">
-            <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-[#a1a8b8]">
-              <span>Punish &gt; TargetPlayer</span>
-              <span className="text-[#6c7486]">54-slot Chest Inventory</span>
+          <div className="mx-auto max-w-xl rounded-2xl border border-white/[0.08] bg-[#07090d] p-4">
+            <div className="mb-2.5 flex items-center justify-between font-mono text-[11px] text-[#98a0b3]">
+              <span>Punish › TargetPlayer</span>
+              <span className="text-[#636b7d]">54-Slot Inventory</span>
             </div>
             <div className="grid grid-cols-9 gap-1.5">
               {Array.from({ length: 54 }, (_, slot) => {
@@ -350,14 +363,14 @@ export function PunishmentSettingsTab() {
                       key={slot}
                       type="button"
                       onClick={() => handleOpenEdit(pt)}
-                      title={`Slot ${slot} · Ordinal #${pt.ordinal}: ${pt.name} (${pt.category})`}
-                      className={`aspect-square rounded-lg border p-1 flex flex-col items-center justify-center text-center transition-transform hover:scale-105 cursor-pointer ${
+                      title={`Slot ${slot} · #${pt.ordinal}: ${pt.name} (${pt.category})`}
+                      className={`aspect-square rounded-lg border p-1 flex flex-col items-center justify-center text-center transition-all hover:scale-[1.04] cursor-pointer ${
                         isSocial
-                          ? 'border-blue-400/45 bg-blue-500/18 text-blue-200'
-                          : 'border-amber-400/45 bg-amber-500/18 text-amber-200'
+                          ? 'border-blue-400/40 bg-blue-500/16 text-blue-100 hover:border-blue-300/70'
+                          : 'border-amber-400/40 bg-amber-500/16 text-amber-100 hover:border-amber-300/70'
                       }`}
                     >
-                      <span className="font-mono text-[9px] opacity-80">
+                      <span className="font-mono text-[8.5px] opacity-70 tabular-nums">
                         #{pt.ordinal}
                       </span>
                       <span className="line-clamp-2 text-[9px] font-semibold leading-tight">
@@ -367,30 +380,39 @@ export function PunishmentSettingsTab() {
                   );
                 }
 
+                if (isSkull) {
+                  return (
+                    <div
+                      key={slot}
+                      title="Slot 13 · Target Player Head"
+                      className="aspect-square rounded-lg border border-emerald-400/35 bg-emerald-500/12 flex items-center justify-center"
+                    >
+                      <McAvatar username="TargetPlayer" size={24} />
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={slot}
-                    className={`aspect-square rounded-lg border flex items-center justify-center text-center font-mono text-[8px] ${
-                      isSkull
-                        ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 font-bold'
-                        : isSocialHeader
-                          ? 'border-blue-400/30 bg-blue-500/10 text-blue-300'
-                          : isGameHeader
-                            ? 'border-amber-400/30 bg-amber-500/10 text-amber-300'
-                            : isDivider
-                              ? 'border-white/[0.12] bg-white/[0.06] text-[#6c7486]'
-                              : 'border-white/[0.04] bg-white/[0.015] text-[#3a4152]'
+                    title={`Slot ${slot}`}
+                    className={`aspect-square rounded-lg border flex items-center justify-center text-center font-mono text-[8.5px] select-none ${
+                      isSocialHeader
+                        ? 'border-blue-400/25 bg-blue-500/10 text-blue-300 font-semibold'
+                        : isGameHeader
+                          ? 'border-amber-400/25 bg-amber-500/10 text-amber-300 font-semibold'
+                          : isDivider
+                            ? 'border-white/[0.08] bg-white/[0.04] text-[#636b7d]'
+                            : 'border-white/[0.03] bg-white/[0.012]'
                     }`}
                   >
-                    {isSkull
-                      ? 'HEAD'
-                      : isSocialHeader
-                        ? 'CHAT'
-                        : isGameHeader
-                          ? 'GAME'
-                          : isDivider
-                            ? '│'
-                            : slot}
+                    {isSocialHeader
+                      ? 'CHAT'
+                      : isGameHeader
+                        ? 'GAME'
+                        : isDivider
+                          ? '│'
+                          : ''}
                   </div>
                 );
               })}
@@ -399,31 +421,31 @@ export function PunishmentSettingsTab() {
         )}
       </GlassPanel>
 
-      {/* Social & Gameplay Custom Escalation Lists + Administrative List */}
+      {/* Social & Gameplay Custom Escalation Lists (Borderless Divide Rows inside GlassPanel) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {(
           [
             {
               cat: 'Social' as const,
-              title: 'Chat & Social Types (Ordinals 6–11)',
+              title: 'Chat & Social',
               list: grouped.social,
               tone: 'blue' as const,
             },
             {
               cat: 'Gameplay' as const,
-              title: 'Game & Account Types (Ordinals 12–17)',
+              title: 'Game & Account',
               list: grouped.gameplay,
               tone: 'amber' as const,
             },
           ] as const
         ).map((col) => (
-          <GlassPanel key={col.cat} className="p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+          <GlassPanel key={col.cat} className="overflow-hidden flex flex-col">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.065] px-4 py-3.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="truncate text-xs font-semibold text-white">
                   {col.title}
                 </h3>
-                <StatusPill tone={col.tone}>{col.cat}</StatusPill>
+                <StatusPill tone={col.tone}>{col.list.length}</StatusPill>
               </div>
               <PillButton
                 variant="ghost"
@@ -431,19 +453,19 @@ export function PunishmentSettingsTab() {
                 icon={<Plus className="h-3 w-3" />}
                 onClick={() => handleOpenCreate(col.cat)}
               >
-                Add {col.cat}
+                Add Type
               </PillButton>
             </div>
 
-            <div className="space-y-2">
+            <div className="divide-y divide-white/[0.055]">
               {col.list.map((pt, idx) => (
                 <div
                   key={pt.ordinal}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5"
+                  className="flex items-center justify-between gap-2 px-4 py-2.5 hover:bg-white/[0.02] transition-colors"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
+                      <span className="font-mono text-[10.5px] text-indigo-300 tabular-nums">
                         #{pt.ordinal}
                       </span>
                       <span className="truncate text-xs font-semibold text-white">
@@ -451,7 +473,7 @@ export function PunishmentSettingsTab() {
                       </span>
                     </div>
                     {pt.staffDescription && (
-                      <p className="mt-0.5 truncate text-[11px] text-[#6c7486]">
+                      <p className="mt-0.5 truncate text-[11px] text-[#636b7d]">
                         {pt.staffDescription}
                       </p>
                     )}
@@ -462,7 +484,7 @@ export function PunishmentSettingsTab() {
                       type="button"
                       disabled={idx === 0}
                       onClick={() => handleMoveOrdinal(col.cat, col.list, idx, -1)}
-                      className="rounded p-1 text-[#6c7486] hover:bg-white/[0.07] hover:text-white disabled:opacity-30 cursor-pointer"
+                      className="rounded p-1 text-[#636b7d] hover:bg-white/[0.06] hover:text-white disabled:opacity-30 cursor-pointer"
                       title="Move slot up"
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
@@ -471,7 +493,7 @@ export function PunishmentSettingsTab() {
                       type="button"
                       disabled={idx === col.list.length - 1}
                       onClick={() => handleMoveOrdinal(col.cat, col.list, idx, 1)}
-                      className="rounded p-1 text-[#6c7486] hover:bg-white/[0.07] hover:text-white disabled:opacity-30 cursor-pointer"
+                      className="rounded p-1 text-[#636b7d] hover:bg-white/[0.06] hover:text-white disabled:opacity-30 cursor-pointer"
                       title="Move slot down"
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
@@ -487,7 +509,7 @@ export function PunishmentSettingsTab() {
                     <button
                       type="button"
                       onClick={() => handleDeleteType(pt)}
-                      className="rounded p-1 text-[#6c7486] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
+                      className="rounded p-1 text-[#636b7d] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
                       title="Delete type"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -500,31 +522,31 @@ export function PunishmentSettingsTab() {
         ))}
       </div>
 
-      {/* Core Administrative Types (0..5) */}
-      <GlassPanel className="p-5 space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Core Administrative Sanctions (0..5) */}
+      <GlassPanel className="overflow-hidden">
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.065] px-5 py-3.5">
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
-              Core Administrative Actions (MANUAL_PUNISHMENT_MAX_ORDINAL = 5)
+            <h3 className="text-xs font-semibold text-white">
+              Core Administrative Sanctions
             </h3>
-            <p className="text-[11px] text-[#6c7486]">
-              Ordinals 0..5 preserve 100% compatibility with modl-plugin-lite PunishCommand.java.
+            <p className="text-[11px] text-[#636b7d]">
+              Direct manual sanctions synced across panel and server commands
             </p>
           </div>
           <StatusPill tone="crimson">Administrative</StatusPill>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="hairline-matrix grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
           {grouped.admin.map((pt) => (
             <button
               key={pt.ordinal}
               type="button"
               onClick={() => handleOpenEdit(pt)}
-              className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-left hover:bg-white/[0.06] transition-colors cursor-pointer"
+              className="hairline-cell p-3.5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
             >
-              <div className="font-mono text-[10px] text-red-300">
-                Ordinal #{pt.ordinal}
+              <div className="font-mono text-[10px] text-red-300 tabular-nums">
+                #{pt.ordinal}
               </div>
-              <div className="mt-0.5 text-xs font-semibold text-white">
+              <div className="mt-0.5 text-xs font-semibold text-white truncate">
                 {pt.name}
               </div>
             </button>
@@ -534,13 +556,13 @@ export function PunishmentSettingsTab() {
 
       {/* Offender Escalation Thresholds */}
       <GlassPanel className="p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white">
               Offender Escalation Point Thresholds
             </h3>
-            <p className="text-xs text-[#6c7486]">
-              Controls when a player escalates from 1st Offense → Medium Offender → Habitual Offender
+            <p className="text-xs text-[#636b7d]">
+              Controls automatic tier progression from 1st Offense → Medium → Habitual
             </p>
           </div>
           <PillButton
@@ -558,14 +580,14 @@ export function PunishmentSettingsTab() {
           {(['social', 'gameplay'] as const).map((cat) => (
             <div
               key={cat}
-              className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-4 space-y-3"
+              className="rounded-xl glass-well p-4 space-y-3"
             >
-              <div className="text-xs font-semibold uppercase tracking-wider text-white">
-                {cat} Thresholds
+              <div className="text-xs font-semibold capitalize text-white">
+                {cat} Standing Thresholds
               </div>
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-[#a1a8b8] mb-1">
+                  <label className="block text-[11px] text-[#98a0b3] mb-1">
                     Medium (pts)
                   </label>
                   <input
@@ -578,11 +600,11 @@ export function PunishmentSettingsTab() {
                         [cat]: { ...prev[cat], medium: Number(e.target.value) },
                       }))
                     }
-                    className="w-full rounded-xl glass-input px-3 py-1.5 font-mono text-xs"
+                    className="w-full h-8 rounded-lg glass-input px-2.5 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#a1a8b8] mb-1">
+                  <label className="block text-[11px] text-[#98a0b3] mb-1">
                     Habitual (pts)
                   </label>
                   <input
@@ -595,12 +617,12 @@ export function PunishmentSettingsTab() {
                         [cat]: { ...prev[cat], habitual: Number(e.target.value) },
                       }))
                     }
-                    className="w-full rounded-xl glass-input px-3 py-1.5 font-mono text-xs"
+                    className="w-full h-8 rounded-lg glass-input px-2.5 font-mono text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#a1a8b8] mb-1">
-                    Expiry (months)
+                  <label className="block text-[11px] text-[#98a0b3] mb-1">
+                    Expiry (mo)
                   </label>
                   <input
                     type="number"
@@ -615,7 +637,7 @@ export function PunishmentSettingsTab() {
                         },
                       }))
                     }
-                    className="w-full rounded-xl glass-input px-3 py-1.5 font-mono text-xs"
+                    className="w-full h-8 rounded-lg glass-input px-2.5 font-mono text-xs"
                   />
                 </div>
               </div>
@@ -630,10 +652,10 @@ export function PunishmentSettingsTab() {
         onClose={() => setEditing(null)}
         title={
           isCreating
-            ? `Create ${editing?.category} Punishment Type`
-            : `Configure "${editing?.name}" (Ordinal #${editing?.ordinal})`
+            ? `Create ${editing?.category} Sanction`
+            : `Configure "${editing?.name}" (#${editing?.ordinal})`
         }
-        subtitle="Exact Title-Case categories & lowercase duration types preserved for modl-plugin-lite."
+        subtitle="Customize staff guidelines, disconnect reason, and 3×3 escalation durations."
         maxWidth="max-w-3xl"
         footer={
           <>
@@ -646,7 +668,7 @@ export function PunishmentSettingsTab() {
               loading={savingType}
               onClick={handleSaveType}
             >
-              Save Punishment Type
+              Save Sanction Type
             </PillButton>
           </>
         }
@@ -655,43 +677,36 @@ export function PunishmentSettingsTab() {
           <div className="space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[#a1a8b8] mb-1">Name</label>
+                <label className="block text-[#98a0b3] mb-1">Name</label>
                 <input
                   type="text"
                   disabled={editing.ordinal <= 5 && !isCreating}
                   value={editing.name}
                   onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                   placeholder="e.g. Chat Abuse"
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+                  className="w-full h-9 rounded-xl glass-input px-3 text-xs disabled:opacity-50"
                 />
               </div>
               <div>
-                <label className="block text-[#a1a8b8] mb-1">
-                  Category (Exact Title-Case Contract)
-                </label>
-                <select
+                <label className="block text-[#98a0b3] mb-1">Category</label>
+                <GlassSelect
                   disabled={editing.ordinal <= 5 && !isCreating}
                   value={editing.category}
-                  onChange={(e) =>
-                    setEditing({ ...editing, category: e.target.value })
+                  onChange={(val) => setEditing({ ...editing, category: val })}
+                  options={
+                    editing.ordinal <= 5 && !isCreating
+                      ? CATEGORY_ADMIN_OPTIONS
+                      : CATEGORY_EDITABLE_OPTIONS
                   }
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
-                >
-                  {editing.ordinal <= 5 && !isCreating ? (
-                    <option value="Administrative">Administrative</option>
-                  ) : (
-                    <>
-                      <option value="Social">Social</option>
-                      <option value="Gameplay">Gameplay</option>
-                    </>
-                  )}
-                </select>
+                  size="md"
+                  className="w-full"
+                />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[#a1a8b8] mb-1">
+                <label className="block text-[#98a0b3] mb-1">
                   Staff Guideline Description
                 </label>
                 <input
@@ -700,11 +715,11 @@ export function PunishmentSettingsTab() {
                   onChange={(e) =>
                     setEditing({ ...editing, staffDescription: e.target.value })
                   }
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+                  className="w-full h-9 rounded-xl glass-input px-3 text-xs"
                 />
               </div>
               <div>
-                <label className="block text-[#a1a8b8] mb-1">
+                <label className="block text-[#98a0b3] mb-1">
                   Player Disconnect / Mute Reason
                 </label>
                 <input
@@ -713,64 +728,52 @@ export function PunishmentSettingsTab() {
                   onChange={(e) =>
                     setEditing({ ...editing, playerDescription: e.target.value })
                   }
-                  className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+                  className="w-full h-9 rounded-xl glass-input px-3 text-xs"
                 />
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editing.appealable ?? true}
-                  onChange={(e) =>
-                    setEditing({ ...editing, appealable: e.target.checked })
-                  }
-                  className="accent-indigo-500"
-                />
-                <span>Appealable</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editing.canBeAltBlocking ?? false}
-                  onChange={(e) =>
-                    setEditing({ ...editing, canBeAltBlocking: e.target.checked })
-                  }
-                  className="accent-indigo-500"
-                />
-                <span>Allow Alt-IP Blocking</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editing.canBeStatWiping ?? false}
-                  onChange={(e) =>
-                    setEditing({ ...editing, canBeStatWiping: e.target.checked })
-                  }
-                  className="accent-indigo-500"
-                />
-                <span>Allow Stat Wipe</span>
-              </label>
+            <div className="flex flex-wrap items-center gap-5 pt-0.5">
+              <GlassCheckbox
+                checked={editing.appealable ?? true}
+                onChange={(checked) =>
+                  setEditing({ ...editing, appealable: checked })
+                }
+                label="Appealable"
+              />
+              <GlassCheckbox
+                checked={editing.canBeAltBlocking ?? false}
+                onChange={(checked) =>
+                  setEditing({ ...editing, canBeAltBlocking: checked })
+                }
+                label="Allow Alt-IP Blocking"
+              />
+              <GlassCheckbox
+                checked={editing.canBeStatWiping ?? false}
+                onChange={(checked) =>
+                  setEditing({ ...editing, canBeStatWiping: checked })
+                }
+                label="Allow Stat Wipe"
+              />
             </div>
 
             {/* 3x3 Severity x Offense Level Matrix for customizable types */}
             {(editing.ordinal > 5 || isCreating) && !editing.singleSeverityPunishment && (
-              <div className="space-y-3 pt-2 border-t border-white/[0.08]">
+              <div className="space-y-3 pt-3 border-t border-white/[0.075]">
                 <div className="font-semibold text-white">
-                  3×3 Escalation Matrix (Severity × Offense Tier) & Points
+                  3×3 Escalation Matrix (Severity × Offense Tier) & Offender Points
                 </div>
                 {(['low', 'regular', 'severe'] as const).map((sev) => (
                   <div
                     key={sev}
-                    className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 space-y-2"
+                    className="rounded-xl glass-well p-3.5 space-y-2.5"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold uppercase text-indigo-300">
+                      <span className="font-semibold uppercase tracking-wide text-indigo-300">
                         {sev} Severity
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[#6c7486]">Points:</span>
+                        <span className="text-[#636b7d]">Points:</span>
                         <input
                           type="number"
                           min={0}
@@ -786,12 +789,12 @@ export function PunishmentSettingsTab() {
                               },
                             })
                           }
-                          className="w-16 rounded-lg glass-input px-2 py-1 font-mono text-xs text-center"
+                          className="w-16 h-7 rounded-lg glass-input px-2 font-mono text-xs text-center"
                         />
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       {(['first', 'medium', 'habitual'] as const).map((tier) => {
                         const cell = editing.durations?.[sev]?.[tier] || {
                           value: 1,
@@ -802,12 +805,12 @@ export function PunishmentSettingsTab() {
                         return (
                           <div
                             key={tier}
-                            className="rounded-lg bg-black/25 p-2 space-y-1.5"
+                            className="rounded-lg bg-black/25 p-2.5 space-y-2"
                           >
-                            <div className="text-[10px] font-mono uppercase text-[#6c7486]">
+                            <div className="text-[10px] font-mono uppercase text-[#636b7d]">
                               {tier} Offense
                             </div>
-                            <div className="flex items-center gap-1">
+                            <div className="grid grid-cols-[64px_1fr] gap-1.5">
                               <input
                                 type="number"
                                 min={0}
@@ -818,36 +821,26 @@ export function PunishmentSettingsTab() {
                                     value: Number(e.target.value),
                                   })
                                 }
-                                className="w-14 rounded glass-input px-1.5 py-1 font-mono text-[11px]"
+                                className="h-7 rounded-lg glass-input px-2 font-mono text-[11px] disabled:opacity-40"
                               />
-                              <select
+                              <GlassSelect
                                 disabled={isPerm}
                                 value={cell.unit || 'hours'}
-                                onChange={(e) =>
-                                  updateCell(sev, tier, { unit: e.target.value })
-                                }
-                                className="rounded glass-input px-1.5 py-1 text-[11px] bg-[#12161f]"
-                              >
-                                {DURATION_UNITS.map((u) => (
-                                  <option key={u} value={u}>
-                                    {u}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(unit) => updateCell(sev, tier, { unit })}
+                                options={DURATION_UNIT_OPTIONS}
+                                size="xs"
+                                menuMinWidth={110}
+                                className="w-full"
+                              />
                             </div>
-                            <select
+                            <GlassSelect
                               value={cell.type}
-                              onChange={(e) =>
-                                updateCell(sev, tier, { type: e.target.value })
-                              }
-                              className="w-full rounded glass-input px-1.5 py-1 font-mono text-[11px] bg-[#12161f]"
-                            >
-                              {DURATION_TYPES.map((dt) => (
-                                <option key={dt.value} value={dt.value}>
-                                  {dt.label}
-                                </option>
-                              ))}
-                            </select>
+                              onChange={(type) => updateCell(sev, tier, { type })}
+                              options={DURATION_TYPE_OPTIONS}
+                              size="xs"
+                              menuMinWidth={160}
+                              className="w-full font-mono"
+                            />
                           </div>
                         );
                       })}

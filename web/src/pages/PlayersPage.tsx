@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import {
+  ChevronRight,
   Gavel,
   Globe,
   Link2,
@@ -20,6 +21,7 @@ import {
   shortUuid,
 } from '../lib/format';
 import type { DirectoryPlayerCard } from '../lib/types';
+import { GlassSelect, SegmentedControl } from '../components/ui/Controls';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
@@ -46,7 +48,6 @@ export function PlayersPage() {
   const [summary, setSummary] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
 
-  // Add manual player modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newUuid, setNewUuid] = useState('');
   const [newUsername, setNewUsername] = useState('');
@@ -92,7 +93,7 @@ export function PlayersPage() {
   useEffect(() => {
     const t = window.setTimeout(() => {
       loadPlayers();
-    }, 100);
+    }, 90);
     return () => window.clearTimeout(t);
   }, [loadPlayers, realtimeTick]);
 
@@ -123,72 +124,49 @@ export function PlayersPage() {
     }
   };
 
-  const quickFilters = [
-    {
-      id: 'all',
-      label: `All (${summary.total ?? 0})`,
-      active: !onlineFilter && !riskFilter,
-      onClick: () => {
-        setOnlineFilter('');
-        setRiskFilter('');
-        setPage(1);
-        setSearchParams({});
-      },
-    },
-    {
-      id: 'online',
-      label: `Online (${summary.online ?? 0})`,
-      active: onlineFilter === 'true',
-      onClick: () => {
-        setOnlineFilter(onlineFilter === 'true' ? '' : 'true');
-        setPage(1);
-      },
-    },
-    {
-      id: 'flagged',
-      label: `Flagged Risk (${summary.flaggedRisk ?? 0})`,
-      active: riskFilter === 'flagged',
-      onClick: () => {
-        setRiskFilter(riskFilter === 'flagged' ? '' : 'flagged');
-        setPage(1);
-      },
-    },
-    {
-      id: 'banned',
-      label: `Active Ban (${summary.activeBans ?? 0})`,
-      active: riskFilter === 'banned',
-      onClick: () => {
-        setRiskFilter(riskFilter === 'banned' ? '' : 'banned');
-        setPage(1);
-      },
-    },
-    {
-      id: 'muted',
-      label: `Active Mute (${summary.activeMutes ?? 0})`,
-      active: riskFilter === 'muted',
-      onClick: () => {
-        setRiskFilter(riskFilter === 'muted' ? '' : 'muted');
-        setPage(1);
-      },
-    },
-    {
-      id: 'habitual',
-      label: 'Habitual Offenders',
-      active: riskFilter === 'habitual',
-      onClick: () => {
-        setRiskFilter(riskFilter === 'habitual' ? '' : 'habitual');
-        setPage(1);
-      },
-    },
-  ];
+  const activeSegment =
+    onlineFilter === 'true'
+      ? 'online'
+      : riskFilter || 'all';
 
   return (
-    <div className="space-y-4 animate-panel-in">
-      {/* Search & Filter Toolbar */}
-      <GlassPanel className="p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#6c7486]" />
+    <div className="space-y-3 animate-panel-in">
+      {/* SINGLE-ROW TOOLBAR (Zero double-box header clutter) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <SegmentedControl
+          value={activeSegment}
+          onChange={(seg) => {
+            setPage(1);
+            if (seg === 'all') {
+              setOnlineFilter('');
+              setRiskFilter('');
+              setSearchParams({});
+            } else if (seg === 'online') {
+              setOnlineFilter('true');
+              setRiskFilter('');
+            } else {
+              setOnlineFilter('');
+              setRiskFilter(seg);
+            }
+          }}
+          items={[
+            { value: 'all', label: 'All', count: summary.total ?? 0 },
+            {
+              value: 'online',
+              label: 'Online',
+              count: summary.online ?? 0,
+              dotColor: 'bg-emerald-400',
+            },
+            { value: 'flagged', label: 'Flagged', count: summary.flaggedRisk ?? 0 },
+            { value: 'banned', label: 'Banned', count: summary.activeBans ?? 0 },
+            { value: 'muted', label: 'Muted', count: summary.activeMutes ?? 0 },
+            { value: 'habitual', label: 'Habitual' },
+          ]}
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
             <input
               type="text"
               value={search}
@@ -196,76 +174,59 @@ export function PlayersPage() {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search Java names, Bedrock .Names, UUIDs, historical aliases, or IPs…"
-              className="w-full rounded-full glass-input pl-10 pr-4 py-2 text-xs sm:text-sm"
+              placeholder="Search username, .Bedrock, UUID, IP…"
+              className="h-8 w-52 sm:w-64 rounded-lg glass-input pl-8 pr-3 text-xs"
             />
           </div>
 
-          <div className="flex items-center gap-2">
-            <select
-              value={sortBy}
-              onChange={(e) => {
-                setSortBy(e.target.value);
-                setPage(1);
-              }}
-              className="rounded-full glass-input px-3.5 py-2 text-xs bg-[#12161f]"
-            >
-              <option value="">Sort: Online & Recent</option>
-              <option value="playtime">Sort: Playtime</option>
-              <option value="risk">Sort: Risk Points</option>
-              <option value="punishments">Sort: Punishments</option>
-              <option value="name">Sort: Username A–Z</option>
-            </select>
+          <GlassSelect
+            size="sm"
+            value={sortBy}
+            onChange={(v) => {
+              setSortBy(v);
+              setPage(1);
+            }}
+            menuMinWidth={176}
+            options={[
+              { value: '', label: 'Sort: Online & Recent' },
+              { value: 'playtime', label: 'Sort: Playtime' },
+              { value: 'risk', label: 'Sort: Risk Points' },
+              { value: 'punishments', label: 'Sort: Sanctions' },
+              { value: 'name', label: 'Sort: Username A–Z' },
+            ]}
+          />
 
-            <PillButton
-              variant="ghost"
-              size="sm"
-              onClick={loadPlayers}
-              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
-            >
-              Refresh
-            </PillButton>
+          <button
+            type="button"
+            onClick={loadPlayers}
+            title="Refresh directory"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg glass-control text-[#98a0b3] hover:text-white cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
 
-            <PillButton
-              variant="primary"
-              size="sm"
-              onClick={() => setCreateOpen(true)}
-              icon={<UserPlus className="h-3.5 w-3.5" />}
-            >
-              Add Player
-            </PillButton>
-          </div>
+          <PillButton
+            variant="primary"
+            size="sm"
+            onClick={() => setCreateOpen(true)}
+            icon={<UserPlus className="h-3.5 w-3.5" />}
+          >
+            Add Player
+          </PillButton>
         </div>
+      </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {quickFilters.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={f.onClick}
-              className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
-                f.active
-                  ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/40'
-                  : 'bg-white/[0.03] text-[#a1a8b8] border border-white/[0.07] hover:bg-white/[0.06] hover:text-white'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </GlassPanel>
-
-      {/* Players Directory Table */}
+      {/* PLAYERS DIRECTORY TABLE */}
       <GlassPanel className="overflow-hidden">
         {loading && players.length === 0 ? (
-          <div className="py-16 text-center text-xs text-[#6c7486]">
+          <div className="py-16 text-center text-xs text-[#636b7d]">
             Loading player records…
           </div>
         ) : players.length === 0 ? (
           <EmptyState
             icon={<Users className="h-5 w-5" />}
             title="No matching players found"
-            description="Try searching by partial username, Floodgate .Name prefix, dashed/undashed UUID, or IP address."
+            description="Search by partial username, Floodgate .Name prefix, UUID, or IP address."
             action={
               <PillButton
                 variant="ghost"
@@ -281,72 +242,73 @@ export function PlayersPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-[#6c7486]">
-                  <th className="py-3 pl-5 pr-3">Player</th>
-                  <th className="py-3 px-3">Status & Server</th>
-                  <th className="py-3 px-3">Offender Risk</th>
-                  <th className="py-3 px-3 hidden lg:table-cell">Telemetry</th>
-                  <th className="py-3 px-3 hidden md:table-cell">Last Seen</th>
-                  <th className="py-3 pl-3 pr-5 text-right">Actions</th>
+                <tr className="border-b border-white/[0.065] text-[11px] font-medium uppercase tracking-[0.05em] text-[#636b7d]">
+                  <th className="py-2.5 pl-5 pr-3">Player</th>
+                  <th className="py-2.5 px-3">Server</th>
+                  <th className="py-2.5 px-3">Standing</th>
+                  <th className="py-2.5 px-3 hidden lg:table-cell">Telemetry</th>
+                  <th className="py-2.5 px-3 hidden md:table-cell">Last Seen</th>
+                  <th className="py-2.5 pl-3 pr-5 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.05] text-xs">
+              <tbody className="divide-y divide-white/[0.045] text-xs">
                 {players.map((pl) => {
                   const bedrock = isBedrockPlayer(pl.username, pl.uuid);
                   return (
                     <tr
                       key={pl.uuid}
                       onClick={() => openInspector(pl.uuid, 'overview')}
-                      className="hover:bg-white/[0.035] transition-colors cursor-pointer group"
+                      className="group hover:bg-white/[0.028] transition-colors cursor-pointer"
                     >
-                      <td className="py-3 pl-5 pr-3">
+                      <td className="py-2.5 pl-5 pr-3">
                         <div className="flex items-center gap-3">
                           <McAvatar
                             uuid={pl.uuid}
                             username={pl.username}
-                            size={36}
+                            size={32}
                             online={pl.online}
                           />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-white">
+                              <span className="text-[13px] font-medium text-[#f4f5f7]">
                                 {pl.username}
                               </span>
                               {bedrock && (
-                                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[9px] text-indigo-300">
-                                  BEDROCK
+                                <span className="rounded bg-white/[0.06] px-1 py-0.2 font-mono text-[9.5px] text-[#98a0b3]">
+                                  BE
                                 </span>
                               )}
                               {pl.activeBan && (
-                                <StatusPill tone="crimson">BANNED</StatusPill>
+                                <StatusPill tone="crimson">Banned</StatusPill>
                               )}
                               {pl.activeMute && (
-                                <StatusPill tone="amber">MUTED</StatusPill>
+                                <StatusPill tone="amber">Muted</StatusPill>
                               )}
                             </div>
-                            <div className="font-mono text-[11px] text-[#6c7486]">
+                            <div className="font-mono text-[10.5px] text-[#636b7d]">
                               {shortUuid(pl.uuid)}
                             </div>
                           </div>
                         </div>
                       </td>
 
-                      <td className="py-3 px-3">
-                        <StatusPill
-                          tone={pl.online ? 'emerald' : 'neutral'}
-                          dot
-                          pulse={pl.online}
-                        >
-                          {pl.online
-                            ? pl.lastServer || 'Online'
-                            : pl.lastServer
-                              ? `Offline · ${pl.lastServer}`
-                              : 'Offline'}
-                        </StatusPill>
+                      {/* Clean Server Column — single dot + server name, no redundant green pill */}
+                      <td className="py-2.5 px-3 font-mono text-[11.5px]">
+                        {pl.online ? (
+                          <span className="inline-flex items-center gap-1.5 text-[#e6e9ef]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                            <span>{pl.lastServer || 'survival'}</span>
+                          </span>
+                        ) : (
+                          <span className="text-[#636b7d]">
+                            {pl.lastServer ? `Offline · ${pl.lastServer}` : 'Offline'}
+                          </span>
+                        )}
                       </td>
 
-                      <td className="py-3 px-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                      {/* Quiet Achromatic Clean vs Highlighted Offenders */}
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-2.5">
                           <RiskBadge
                             category="Social"
                             level={pl.socialRisk}
@@ -360,11 +322,11 @@ export function PlayersPage() {
                         </div>
                       </td>
 
-                      <td className="py-3 px-3 hidden lg:table-cell">
-                        <div className="flex items-center gap-3 font-mono text-[11px] text-[#a1a8b8]">
-                          <span>{formatPlaytime(pl.totalPlaytimeSeconds)}</span>
+                      <td className="py-2.5 px-3 hidden lg:table-cell">
+                        <div className="flex items-center gap-3 font-mono text-[11px] text-[#98a0b3] tabular-nums">
+                          <span className="w-12">{formatPlaytime(pl.totalPlaytimeSeconds)}</span>
                           {pl.country && (
-                            <span className="inline-flex items-center gap-1 text-[#6c7486]">
+                            <span className="inline-flex items-center gap-1 text-[#636b7d]">
                               <Globe className="h-3 w-3" />
                               {pl.country}
                             </span>
@@ -384,35 +346,36 @@ export function PlayersPage() {
                         </div>
                       </td>
 
-                      <td className="py-3 px-3 hidden md:table-cell font-mono text-[11px] text-[#a1a8b8]">
-                        <div>{formatRelativeTime(pl.lastSeen)}</div>
+                      <td className="py-2.5 px-3 hidden md:table-cell font-mono text-[11px] text-[#98a0b3] tabular-nums">
+                        <span>{formatRelativeTime(pl.lastSeen)}</span>
                         {pl.totalPunishments > 0 && (
-                          <div className="text-[10px] text-[#6c7486]">
-                            {pl.totalPunishments} record(s)
-                          </div>
+                          <span className="ml-2 text-[10.5px] text-[#636b7d]">
+                            · {pl.totalPunishments} sanction(s)
+                          </span>
                         )}
                       </td>
 
                       <td
-                        className="py-3 pl-3 pr-5 text-right"
+                        className="py-2.5 pl-3 pr-5 text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1.5">
-                          <PillButton
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => openInspector(pl.uuid, 'overview')}
-                          >
-                            Inspect
-                          </PillButton>
-                          <PillButton
-                            variant="danger"
-                            size="xs"
-                            icon={<Gavel className="h-3 w-3" />}
+                          <button
+                            type="button"
                             onClick={() => openInspector(pl.uuid, 'punish')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/20 bg-red-500/[0.07] px-2.5 py-1 text-[11.5px] font-medium text-red-200 hover:bg-red-500/20 transition-colors cursor-pointer"
                           >
-                            Punish
-                          </PillButton>
+                            <Gavel className="h-3 w-3" />
+                            <span>Punish</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openInspector(pl.uuid, 'overview')}
+                            className="rounded-lg p-1 text-[#636b7d] group-hover:text-white transition-colors cursor-pointer"
+                            aria-label="Inspect player"
+                          >
+                            <ChevronRight className="h-4 w-4" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -423,20 +386,19 @@ export function PlayersPage() {
           </div>
         )}
 
-        {/* Pagination Footer */}
         {total > 50 && (
-          <div className="flex items-center justify-between border-t border-white/[0.07] px-5 py-3 text-xs text-[#6c7486]">
+          <div className="flex items-center justify-between border-t border-white/[0.065] px-5 py-2.5 text-xs text-[#636b7d]">
             <span className="font-mono">
-              Showing {(page - 1) * 50 + 1}–{Math.min(page * 50, total)} of {total}
+              {(page - 1) * 50 + 1}–{Math.min(page * 50, total)} of {total}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <PillButton
                 variant="ghost"
                 size="xs"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
-                Previous
+                Prev
               </PillButton>
               <PillButton
                 variant="ghost"
@@ -456,7 +418,7 @@ export function PlayersPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Register Player Record"
-        subtitle="Pre-register an offline Java or Bedrock player by UUID to issue sanctions or link staff accounts."
+        subtitle="Pre-register an offline Java or Bedrock player by UUID."
         footer={
           <>
             <PillButton variant="ghost" size="sm" onClick={() => setCreateOpen(false)}>
@@ -476,8 +438,8 @@ export function PlayersPage() {
       >
         <form onSubmit={handleCreatePlayer} className="space-y-3.5">
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">
-              Minecraft Username (prefix . for Bedrock/Floodgate)
+            <label className="block text-xs text-[#98a0b3] mb-1">
+              Minecraft Username (prefix . for Bedrock)
             </label>
             <input
               type="text"
@@ -489,7 +451,7 @@ export function PlayersPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-[#a1a8b8] mb-1">
+            <label className="block text-xs text-[#98a0b3] mb-1">
               Minecraft UUID (dashed or 32-hex)
             </label>
             <input

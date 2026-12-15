@@ -10,7 +10,6 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
-import { GlassPanel } from '../components/ui/Primitives';
 import { PunishmentSettingsTab } from '../components/settings/PunishmentSettingsTab';
 import { AISettingsTab } from '../components/settings/AISettingsTab';
 import { StaffRolesSettingsTab } from '../components/settings/StaffRolesSettingsTab';
@@ -35,57 +34,16 @@ type SettingsSection =
 const SECTIONS: Array<{
   id: SettingsSection;
   label: string;
-  desc: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  {
-    id: 'punishments',
-    label: 'Punishments & /punish GUI',
-    desc: '18 OrbitalSMP types, 3×3 matrix & thresholds',
-    icon: Gavel,
-  },
-  {
-    id: 'ai',
-    label: 'AI Moderation & Keys',
-    desc: 'Gemini / OpenAI provider, prompts & test',
-    icon: Bot,
-  },
-  {
-    id: 'staff',
-    label: 'Staff, Roles & MC Link',
-    desc: 'Roster, invites, permissions & Super Admin MC link',
-    icon: Users,
-  },
-  {
-    id: 'tickets',
-    label: 'Tickets & Quick Macros',
-    desc: 'Labels & 1-click response macros',
-    icon: Inbox,
-  },
-  {
-    id: 'webhooks',
-    label: 'Discord Webhooks',
-    desc: 'Real-time report & sanction embeds',
-    icon: Webhook,
-  },
-  {
-    id: 'knowledgebase',
-    label: 'Rules & Migration',
-    desc: 'Public portal rules & LiteBans import',
-    icon: BookOpen,
-  },
-  {
-    id: 'server',
-    label: 'Plugin API Key & Domain',
-    desc: 'X-API-Key, config.yml & panel domain',
-    icon: KeyRound,
-  },
-  {
-    id: 'account',
-    label: 'Account & Passkeys',
-    desc: 'Profile, password, WebAuthn & sessions',
-    icon: Lock,
-  },
+  { id: 'punishments', label: 'Punishments & GUI', icon: Gavel },
+  { id: 'ai', label: 'AI Moderation', icon: Bot },
+  { id: 'staff', label: 'Staff & Roles', icon: Users },
+  { id: 'tickets', label: 'Tickets & Macros', icon: Inbox },
+  { id: 'webhooks', label: 'Discord Webhooks', icon: Webhook },
+  { id: 'knowledgebase', label: 'Rules & Import', icon: BookOpen },
+  { id: 'server', label: 'Plugin & Domain', icon: KeyRound },
+  { id: 'account', label: 'Account & Security', icon: Lock },
 ];
 
 export function SettingsPage() {
@@ -108,9 +66,12 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[248px_1fr] gap-4 animate-panel-in">
-      {/* Left Floating Settings Sub-Rail */}
-      <GlassPanel className="p-2.5 h-fit space-y-1">
+    <div className="grid grid-cols-1 lg:grid-cols-[196px_1fr] gap-6 animate-panel-in">
+      {/* Slim Borderless Desktop Settings Sub-Navigation (Liner Calm Matte Rail) */}
+      <nav aria-label="Settings sections" className="h-fit space-y-0.5">
+        <div className="px-2.5 pb-2 text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#636b7d]">
+          Workspace Settings
+        </div>
         {SECTIONS.map((sec) => {
           const Icon = sec.icon;
           const selected = active === sec.id;
@@ -119,27 +80,25 @@ export function SettingsPage() {
               key={sec.id}
               type="button"
               onClick={() => selectSection(sec.id)}
-              className={`w-full flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-all cursor-pointer ${
+              className={`relative w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
                 selected
-                  ? 'bg-white/[0.085] border border-white/[0.13] text-white'
-                  : 'border border-transparent text-[#a1a8b8] hover:bg-white/[0.035] hover:text-white'
+                  ? 'bg-white/[0.065] text-white'
+                  : 'text-[#8e96a8] hover:bg-white/[0.03] hover:text-[#e6e9ef]'
               }`}
             >
+              {selected && (
+                <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-indigo-400" />
+              )}
               <Icon
-                className={`h-4 w-4 mt-0.5 shrink-0 ${
-                  selected ? 'text-indigo-300' : 'text-[#6c7486]'
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  selected ? 'text-indigo-300' : 'text-[#636b7d]'
                 }`}
               />
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold">{sec.label}</div>
-                <div className="truncate text-[10px] text-[#6c7486]">
-                  {sec.desc}
-                </div>
-              </div>
+              <span className="truncate">{sec.label}</span>
             </button>
           );
         })}
-      </GlassPanel>
+      </nav>
 
       {/* Active Settings Pane */}
       <div className="min-w-0">

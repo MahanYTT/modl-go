@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -6,17 +6,16 @@ import {
   Bot,
   Gavel,
   Inbox,
-  MessageSquareWarning,
   RefreshCw,
-  ShieldAlert,
+  ShieldCheck,
   Sparkles,
-  Trophy,
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useWorkstation } from '../lib/context';
-import { formatPlaytime, formatRelativeTime } from '../lib/format';
+import { formatPlaytime, formatRelativeTime, isBedrockPlayer } from '../lib/format';
 import type { CommandCenterResponse } from '../lib/types';
+import { SegmentedControl, SmoothAreaChart } from '../components/ui/Controls';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
@@ -26,13 +25,12 @@ import {
 } from '../components/ui/Primitives';
 
 export function DashboardPage() {
-  const { openInspector, realtimeTick } = useWorkstation();
+  const { user, openInspector, realtimeTick } = useWorkstation();
   const navigate = useNavigate();
 
   const [period, setPeriod] = useState<'24h' | '7d' | '30d'>('7d');
   const [data, setData] = useState<CommandCenterResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -41,21 +39,28 @@ export function DashboardPage() {
         apiFetch<any>(`/v1/panel/dashboard/command-center?period=${period}`),
         apiFetch<any>('/v1/panel/audit/staff-performance?period=30d').catch(() => null),
       ]);
-      const rawStaff = Array.isArray(res?.staffLeaderboard) && res.staffLeaderboard.length > 0
-        ? res.staffLeaderboard
-        : Array.isArray(staffRes?.staff)
-          ? staffRes.staff.map((s: any) => ({
-              name: s.username || s.name || s.email || 'Staff',
-              punishments: Number(s.totalPunishments ?? s.punishments ?? 0),
-              resolvedTickets: Number(s.ticketsHandled ?? s.resolvedTickets ?? 0),
-              totalActions:
-                Number(s.totalPunishments ?? s.punishments ?? 0) +
-                Number(s.ticketsHandled ?? s.resolvedTickets ?? 0),
-            })).filter((s: any) => s.totalActions > 0)
-          : [];
+      const rawStaff =
+        Array.isArray(res?.staffLeaderboard) && res.staffLeaderboard.length > 0
+          ? res.staffLeaderboard
+          : Array.isArray(staffRes?.staff)
+            ? staffRes.staff.map((s: any) => ({
+                name: s.username || s.name || s.email || 'Staff',
+                role: s.role || 'Staff',
+                punishments: Number(
+                  s.punishmentsIssued ?? s.totalPunishments ?? s.punishments ?? 0,
+                ),
+                resolvedTickets: Number(
+                  s.ticketResponses ?? s.ticketsHandled ?? s.resolvedTickets ?? 0,
+                ),
+                totalActions: Number(
+                  s.totalActions ??
+                    Number(s.punishmentsIssued ?? 0) + Number(s.ticketResponses ?? 0),
+                ),
+              }))
+            : [];
       setData({ ...res, staffLeaderboard: rawStaff });
     } catch {
-      // keep prior data
+      // keep prior state
     } finally {
       setLoading(false);
     }
@@ -66,506 +71,341 @@ export function DashboardPage() {
   }, [loadData, realtimeTick]);
 
   const kpis = data?.kpis;
-  const series = useMemo<Array<{ bucket: string; label: string; timestamp: number; punishments: number; reports: number }>>(() => {
-    const raw: any[] = Array.isArray((data as any)?.series) ? (data as any).series : (data?.activitySeries || []);
+  const chartSeriesData = useMemo(() => {
+    const raw: any[] = Array.isArray((data as any)?.series)
+      ? (data as any).series
+      : data?.activitySeries || [];
     return raw.map((s: any) => ({
-      bucket: s.bucket,
-      label: s.label,
-      timestamp: Number(s.timestampMs ?? s.timestamp ?? 0),
-      punishments: Number(s.punishments ?? 0),
+      label: s.label || s.bucket || '',
       reports: Number(
         s.reports ??
-          (Number(s.chatReports ?? 0) +
+          Number(s.chatReports ?? 0) +
             Number(s.gameReports ?? 0) +
-            Number(s.supportTickets ?? 0)),
+            Number(s.supportTickets ?? 0),
       ),
+      punishments: Number(s.punishments ?? 0),
     }));
   }, [data]);
 
-  // Build SVG path geometry for interactive activity chart
-  const chartGeom = useMemo(() => {
-    const W = 720;
-    const H = 200;
-    const padL = 28;
-    const padR = 14;
-    const padT = 16;
-    const padB = 26;
-    const innerW = W - padL - padR;
-    const innerH = H - padT - padB;
-
-    if (series.length === 0) {
-      return { W, H, padL, padT, innerW, innerH, maxVal: 1, pts: [] };
+  const staffRosterDisplay = useMemo(() => {
+    const list = Array.isArray(data?.staffLeaderboard) ? [...data.staffLeaderboard] : [];
+    if (list.length === 0 && user) {
+      list.push({
+        name: user.minecraftUsername || user.username || 'Admin',
+        punishments: 0,
+        resolvedTickets: 0,
+        totalActions: 0,
+      });
     }
+    return list.slice(0, 5);
+  }, [data?.staffLeaderboard, user]);
 
-    const maxVal = Math.max(
-      4,
-      ...series.map((s) => Math.max(s.punishments, s.reports)),
-    );
-    const pts = series.map((s, idx) => {
-      const x =
-        padL +
-        (series.length === 1 ? innerW / 2 : (idx / (series.length - 1)) * innerW);
-      const yPun = padT + innerH - (s.punishments / maxVal) * innerH;
-      const yRep = padT + innerH - (s.reports / maxVal) * innerH;
-      return { ...s, x, yPun, yRep };
-    });
-
-    const linePath = (key: 'yPun' | 'yRep') =>
-      pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p[key].toFixed(1)}`).join(' ');
-
-    const areaPath = (key: 'yPun' | 'yRep') => {
-      if (pts.length === 0) return '';
-      const base = padT + innerH;
-      return `${linePath(key)} L${pts[pts.length - 1].x.toFixed(1)},${base} L${pts[0].x.toFixed(1)},${base} Z`;
-    };
-
-    return {
-      W,
-      H,
-      padL,
-      padT,
-      innerW,
-      innerH,
-      maxVal,
-      pts,
-      punLine: linePath('yPun'),
-      punArea: areaPath('yPun'),
-      repLine: linePath('yRep'),
-      repArea: areaPath('yRep'),
-    };
-  }, [series]);
-
-  const activePoint =
-    hoverIdx !== null && chartGeom.pts[hoverIdx] ? chartGeom.pts[hoverIdx] : null;
+  const openReportsCount =
+    (kpis?.openChatReports ?? 0) + (kpis?.openGameReports ?? 0);
+  const activeSanctionsCount =
+    (kpis?.activeBans ?? 0) + (kpis?.activeMutes ?? 0);
 
   return (
-    <div className="space-y-5 animate-panel-in">
-      {/* 1. LIVE KPI STRIP (JetBrains Mono Tabular Counters) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <GlassPanel
+    <div className="space-y-4 animate-panel-in">
+      {/* 1. CANDEL 1PX HAIRLINE KPI MATRIX (Single unified instrument strip — zero competing rainbow pills) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 hairline-matrix rounded-2xl overflow-hidden border border-white/[0.07]">
+        <button
+          type="button"
           onClick={() => navigate('/players?online=true')}
-          className="p-4 cursor-pointer hover:bg-white/[0.045] transition-all group"
+          className="hairline-cell p-4 text-left hover:bg-white/[0.025] transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
             <span>Online Players</span>
-            <Users className="h-4 w-4 text-emerald-400" />
+            <Users className="h-3.5 w-3.5 text-emerald-400/85" />
           </div>
-          <div className="mt-2 flex items-baseline justify-between">
-            <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
-              {kpis?.onlinePlayers ?? 0}
-            </span>
-            <StatusPill tone="emerald" dot pulse={(kpis?.onlinePlayers ?? 0) > 0}>
-              <span className="font-mono">{kpis?.totalPlayers ?? 0} tracked</span>
-            </StatusPill>
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
+            {kpis?.onlinePlayers ?? 0}
           </div>
-        </GlassPanel>
+          <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-[#636b7d]">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span>{kpis?.totalPlayers ?? 0} tracked profiles</span>
+          </div>
+        </button>
 
-        <GlassPanel
+        <button
+          type="button"
           onClick={() => navigate('/tickets')}
-          className="p-4 cursor-pointer hover:bg-white/[0.045] transition-all group"
+          className="hairline-cell p-4 text-left hover:bg-white/[0.025] transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
-            <span>Open Chat / Game Reports</span>
-            <Inbox className="h-4 w-4 text-amber-400" />
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
+            <span>Open Reports</span>
+            <Inbox className="h-3.5 w-3.5 text-amber-400/85" />
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
-              {(kpis?.openChatReports ?? 0) + (kpis?.openGameReports ?? 0)}
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
+            {openReportsCount}
+          </div>
+          <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-[#636b7d]">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              {kpis?.openChatReports ?? 0} chat
             </span>
-            <div className="flex items-center gap-1 font-mono text-[10px]">
-              <StatusPill tone="indigo">{kpis?.openChatReports ?? 0} chat</StatusPill>
-              <StatusPill tone="amber">{kpis?.openGameReports ?? 0} game</StatusPill>
-            </div>
+            <span>·</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              {kpis?.openGameReports ?? 0} game
+            </span>
           </div>
-        </GlassPanel>
+        </button>
 
-        <GlassPanel
+        <button
+          type="button"
           onClick={() => navigate('/punishments?status=active')}
-          className="p-4 cursor-pointer hover:bg-white/[0.045] transition-all group"
+          className="hairline-cell p-4 text-left hover:bg-white/[0.025] transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
-            <span>Active Bans & Mutes</span>
-            <Gavel className="h-4 w-4 text-red-400" />
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
+            <span>Active Sanctions</span>
+            <Gavel className="h-3.5 w-3.5 text-red-400/85" />
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
-              {(kpis?.activeBans ?? 0) + (kpis?.activeMutes ?? 0)}
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
+            {activeSanctionsCount}
+          </div>
+          <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-[#636b7d]">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
+              {kpis?.activeBans ?? 0} bans
             </span>
-            <div className="flex items-center gap-1 font-mono text-[10px]">
-              <StatusPill tone="crimson">{kpis?.activeBans ?? 0} bans</StatusPill>
-              <StatusPill tone="amber">{kpis?.activeMutes ?? 0} mutes</StatusPill>
-            </div>
+            <span>·</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              {kpis?.activeMutes ?? 0} mutes
+            </span>
           </div>
-        </GlassPanel>
+        </button>
 
-        <GlassPanel
+        <button
+          type="button"
           onClick={() => navigate('/tickets?aiFlagged=true')}
-          className="p-4 cursor-pointer hover:bg-white/[0.045] transition-all group"
+          className="hairline-cell p-4 text-left hover:bg-white/[0.025] transition-colors cursor-pointer"
         >
-          <div className="flex items-center justify-between text-xs text-[#a1a8b8]">
+          <div className="flex items-center justify-between text-xs text-[#98a0b3]">
             <span>AI Flags Today</span>
-            <Bot className="h-4 w-4 text-indigo-400" />
+            <Bot className="h-3.5 w-3.5 text-indigo-400/85" />
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
-              {kpis?.aiFlagsToday ?? 0}
-            </span>
-            <StatusPill tone="indigo">
-              <Sparkles className="h-3 w-3" />
-              <span>{kpis?.openAppeals ?? 0} appeals</span>
-            </StatusPill>
+          <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
+            {kpis?.aiFlagsToday ?? 0}
           </div>
-        </GlassPanel>
+          <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-[#636b7d]">
+            <Sparkles className="h-3 w-3 text-indigo-400" />
+            <span>{kpis?.openAppeals ?? 0} open appeals</span>
+          </div>
+        </button>
       </div>
 
-      {/* 2. QUICK ONLINE PLAYERS STRIP (mc-heads.net/avatar/<uuid>/64 + 1-click Inspect / Punish) */}
-      <GlassPanel className="p-4">
-        <div className="flex items-center justify-between gap-3 mb-3">
+      {/* 2. COMPACT ONLINE PRESENCE BAR (Zero nested button bloat or ugly scrollbars) */}
+      <GlassPanel className="px-4 py-3">
+        <div className="flex items-center justify-between gap-3 mb-2.5">
           <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-white">
-              Online Players ({data?.onlinePlayers?.length ?? 0})
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#98a0b3]">
+              Online In-Game ({data?.onlinePlayers?.length ?? 0})
             </h2>
           </div>
-          <PillButton
-            variant="ghost"
-            size="xs"
+          <button
+            type="button"
             onClick={() => navigate('/players')}
-            rightIcon={<ArrowUpRight className="h-3 w-3" />}
+            className="inline-flex items-center gap-1 text-xs text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
           >
-            Full Directory
-          </PillButton>
+            <span>Directory</span>
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
         </div>
 
         {!data?.onlinePlayers || data.onlinePlayers.length === 0 ? (
-          <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-3 text-xs text-[#6c7486]">
-            <span>
-              No players currently online on connected Minecraft instances. Search historical players in the directory.
-            </span>
-            <PillButton
-              variant="ghost"
-              size="xs"
+          <div className="flex items-center justify-between py-1 text-xs text-[#636b7d]">
+            <span>No active player sessions on connected servers right now.</span>
+            <button
+              type="button"
               onClick={() => navigate('/players')}
+              className="text-indigo-300 hover:text-white cursor-pointer"
             >
-              Browse Players
-            </PillButton>
+              Browse historical players →
+            </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
-            {data.onlinePlayers.map((pl) => (
-              <div
-                key={pl.uuid}
-                className="flex items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.025] px-3 py-2 shrink-0 hover:bg-white/[0.05] transition-colors"
-              >
-                <button
-                  type="button"
+          <div className="flex flex-wrap items-center gap-2">
+            {data.onlinePlayers.map((pl) => {
+              const bedrock = isBedrockPlayer(pl.username, pl.uuid);
+              return (
+                <div
+                  key={pl.uuid}
                   onClick={() => openInspector(pl.uuid, 'overview')}
-                  className="flex items-center gap-2.5 text-left cursor-pointer"
+                  className="group inline-flex items-center gap-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] px-2.5 py-1.5 transition-colors cursor-pointer"
                 >
-                  <McAvatar uuid={pl.uuid} username={pl.username} size={34} online />
-                  <div>
-                    <div className="text-xs font-semibold text-white">
-                      {pl.username}
+                  <McAvatar uuid={pl.uuid} username={pl.username} size={26} online />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-[#f4f5f7]">
+                        {pl.username}
+                      </span>
+                      {bedrock && (
+                        <span className="font-mono text-[9.5px] text-indigo-300/90">
+                          BE
+                        </span>
+                      )}
                     </div>
-                    <div className="font-mono text-[10px] text-[#6c7486]">
+                    <div className="font-mono text-[10px] text-[#636b7d]">
                       {pl.server || 'survival'}
                       {pl.playtimeSec ? ` · ${formatPlaytime(pl.playtimeSec)}` : ''}
                     </div>
                   </div>
-                </button>
-                <div className="flex items-center gap-1 pl-1">
-                  <PillButton
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => openInspector(pl.uuid, 'overview')}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openInspector(pl.uuid, 'punish');
+                    }}
+                    title={`Quick punish ${pl.username}`}
+                    className="ml-0.5 rounded-md p-1 text-[#636b7d] opacity-60 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-300 transition-all cursor-pointer"
                   >
-                    Inspect
-                  </PillButton>
-                  <PillButton
-                    variant="danger"
-                    size="xs"
-                    onClick={() => openInspector(pl.uuid, 'punish')}
-                  >
-                    Punish
-                  </PillButton>
+                    <Gavel className="h-3 w-3" />
+                  </button>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </GlassPanel>
 
-      {/* 3. INTERACTIVE ACTIVITY CHART + STAFF LEADERBOARD */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <GlassPanel className="xl:col-span-2 p-5 flex flex-col justify-between">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+      {/* 3. SMOOTH MONOTONE VELOCITY CHART + STAFF ROSTER */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1.85fr_1fr] gap-4">
+        <GlassPanel className="p-5 flex flex-col justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div>
-              <h2 className="text-sm font-semibold text-white">
-                Moderation Velocity · Punishments & Reports
+              <h2 className="text-[13.5px] font-semibold text-[#f4f5f7]">
+                Moderation Velocity
               </h2>
-              <div className="mt-0.5 flex items-center gap-4 text-xs text-[#6c7486]">
+              <div className="mt-1 flex items-center gap-4 text-xs text-[#636b7d]">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-red-400" />
-                  Punishments
+                  <span className="h-2 w-2 rounded-full bg-[#6366f1]" />
+                  <span>Reports & Tickets</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-indigo-400" />
-                  Reports & Tickets
+                  <span className="h-2 w-2 rounded-full bg-[#ef4444]" />
+                  <span>Sanctions Issued</span>
                 </span>
-                {activePoint && (
-                  <span className="font-mono text-[11px] text-white">
-                    {activePoint.label}:{' '}
-                    <span className="text-red-300">{activePoint.punishments} pun</span> ·{' '}
-                    <span className="text-indigo-300">{activePoint.reports} rep</span>
-                  </span>
-                )}
               </div>
             </div>
 
             <div className="flex items-center gap-1.5">
-              <div className="flex items-center rounded-full border border-white/[0.08] bg-white/[0.025] p-0.5">
-                {(['24h', '7d', '30d'] as const).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPeriod(p)}
-                    className={`rounded-full px-3 py-1 font-mono text-[11px] transition-all cursor-pointer ${
-                      period === p
-                        ? 'bg-white/[0.12] text-white font-semibold'
-                        : 'text-[#6c7486] hover:text-white'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                size="xs"
+                value={period}
+                onChange={setPeriod}
+                items={[
+                  { value: '24h', label: '24h' },
+                  { value: '7d', label: '7d' },
+                  { value: '30d', label: '30d' },
+                ]}
+              />
               <button
                 type="button"
                 onClick={loadData}
                 title="Refresh metrics"
-                className="rounded-full p-2 text-[#6c7486] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+                className="rounded-lg p-1.5 text-[#636b7d] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
 
-          <div className="relative w-full overflow-hidden">
-            <svg
-              viewBox={`0 0 ${chartGeom.W} ${chartGeom.H}`}
-              className="w-full h-52 select-none"
-              onMouseLeave={() => setHoverIdx(null)}
-            >
-              <defs>
-                <linearGradient id="punGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#ef4444" stopOpacity="0.28" />
-                  <stop offset="100%" stopColor="#ef4444" stopOpacity="0.0" />
-                </linearGradient>
-                <linearGradient id="repGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#6366f1" stopOpacity="0.32" />
-                  <stop offset="100%" stopColor="#6366f1" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
-
-              {/* Subtle horizontal reference lines */}
-              {[0, 0.5, 1].map((ratio) => {
-                const y = chartGeom.padT + chartGeom.innerH * ratio;
-                const val = Math.round(chartGeom.maxVal * (1 - ratio));
-                return (
-                  <g key={ratio}>
-                    <line
-                      x1={chartGeom.padL}
-                      y1={y}
-                      x2={chartGeom.W - 14}
-                      y2={y}
-                      stroke="rgba(255,255,255,0.06)"
-                      strokeDasharray="3 3"
-                    />
-                    <text
-                      x={4}
-                      y={y + 3}
-                      fill="#6c7486"
-                      fontSize="9"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      {val}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {chartGeom.repArea && (
-                <path d={chartGeom.repArea} fill="url(#repGrad)" />
-              )}
-              {chartGeom.punArea && (
-                <path d={chartGeom.punArea} fill="url(#punGrad)" />
-              )}
-              {chartGeom.repLine && (
-                <path
-                  d={chartGeom.repLine}
-                  fill="none"
-                  stroke="#6366f1"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              )}
-              {chartGeom.punLine && (
-                <path
-                  d={chartGeom.punLine}
-                  fill="none"
-                  stroke="#ef4444"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              )}
-
-              {/* Hover Crosshair & Hit Targets */}
-              {chartGeom.pts.map((pt, idx) => {
-                const step =
-                  chartGeom.pts.length > 1
-                    ? chartGeom.innerW / (chartGeom.pts.length - 1)
-                    : chartGeom.innerW;
-                const showLabel =
-                  chartGeom.pts.length <= 8 ||
-                  idx % Math.ceil(chartGeom.pts.length / 6) === 0 ||
-                  idx === chartGeom.pts.length - 1;
-
-                return (
-                  <g key={pt.bucket}>
-                    {hoverIdx === idx && (
-                      <>
-                        <line
-                          x1={pt.x}
-                          y1={chartGeom.padT}
-                          x2={pt.x}
-                          y2={chartGeom.padT + chartGeom.innerH}
-                          stroke="rgba(255,255,255,0.22)"
-                          strokeWidth="1"
-                        />
-                        <circle
-                          cx={pt.x}
-                          cy={pt.yRep}
-                          r="4"
-                          fill="#6366f1"
-                          stroke="#0c0f14"
-                          strokeWidth="1.5"
-                        />
-                        <circle
-                          cx={pt.x}
-                          cy={pt.yPun}
-                          r="4"
-                          fill="#ef4444"
-                          stroke="#0c0f14"
-                          strokeWidth="1.5"
-                        />
-                      </>
-                    )}
-                    {showLabel && (
-                      <text
-                        x={pt.x}
-                        y={chartGeom.H - 6}
-                        textAnchor="middle"
-                        fill="#6c7486"
-                        fontSize="9.5"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {pt.label}
-                      </text>
-                    )}
-                    <rect
-                      x={pt.x - step / 2}
-                      y={0}
-                      width={Math.max(10, step)}
-                      height={chartGeom.H}
-                      fill="transparent"
-                      onMouseEnter={() => setHoverIdx(idx)}
-                    />
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
+          <SmoothAreaChart
+            height={196}
+            data={chartSeriesData}
+            series={[
+              { key: 'reports', label: 'Reports', color: '#6366f1' },
+              { key: 'punishments', label: 'Sanctions', color: '#ef4444' },
+            ]}
+          />
         </GlassPanel>
 
-        {/* Staff Leaderboard (30d) */}
-        <GlassPanel className="p-5 flex flex-col">
-          <div className="flex items-center justify-between mb-3.5">
-            <div className="flex items-center gap-2">
-              <Trophy className="h-4 w-4 text-amber-400" />
-              <h2 className="text-sm font-semibold text-white">Staff Activity (30d)</h2>
+        {/* Active Staff Roster & 30d Output */}
+        <GlassPanel className="p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-indigo-400" />
+                <h2 className="text-[13.5px] font-semibold text-[#f4f5f7]">
+                  Staff Activity (30d)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/analytics')}
+                className="text-xs text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
+              >
+                Audit →
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('/analytics')}
-              className="text-[11px] text-indigo-400 hover:text-indigo-300 cursor-pointer"
-            >
-              Analytics →
-            </button>
-          </div>
 
-          {!data?.staffLeaderboard || data.staffLeaderboard.length === 0 ? (
-            <EmptyState
-              icon={<Trophy className="h-5 w-5" />}
-              title="No actions logged yet"
-              description="Resolved tickets and punishments issued by staff appear here."
-            />
-          ) : (
-            <div className="space-y-2.5 flex-1">
-              {data.staffLeaderboard.map((st, idx) => (
+            <div className="divide-y divide-white/[0.05]">
+              {staffRosterDisplay.map((st: any) => (
                 <div
                   key={st.name}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2.5"
+                  onClick={() => navigate('/analytics')}
+                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0.5 hover:bg-white/[0.02] rounded-lg px-1.5 -mx-1.5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/[0.06] font-mono text-[11px] font-semibold text-[#a1a8b8]">
-                      {idx + 1}
-                    </span>
+                    <McAvatar username={st.name} size={26} />
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-white">
+                      <div className="truncate text-xs font-medium text-[#f4f5f7]">
                         {st.name}
                       </div>
-                      <div className="font-mono text-[10px] text-[#6c7486]">
-                        {st.punishments} punishments · {st.resolvedTickets} tickets
+                      <div className="font-mono text-[10.5px] text-[#636b7d]">
+                        {st.punishments} sanctions · {st.resolvedTickets} replies
                       </div>
                     </div>
                   </div>
-                  <span className="font-mono text-xs font-bold text-indigo-300 tabular-nums">
+                  <span className="font-mono text-xs font-semibold text-[#c8ceda] tabular-nums">
                     {st.totalActions}
                   </span>
                 </div>
               ))}
             </div>
-          )}
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between text-[11.5px] text-[#636b7d]">
+            <span>Auto-AI Triage Active</span>
+            <button
+              type="button"
+              onClick={() => navigate('/settings?tab=staff')}
+              className="text-[#98a0b3] hover:text-white cursor-pointer"
+            >
+              Manage Roster →
+            </button>
+          </div>
         </GlassPanel>
       </div>
 
       {/* 4. LIVE MODERATION & TRIAGE FEED */}
       <GlassPanel className="p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
           <div>
-            <h2 className="text-sm font-semibold text-white">
-              Live Moderation & Triage Feed
+            <h2 className="text-[13.5px] font-semibold text-[#f4f5f7]">
+              Live Moderation Stream
             </h2>
-            <p className="text-xs text-[#6c7486]">
-              Real-time stream of reports, issued sanctions, and audit actions with 1-click triage
+            <p className="text-xs text-[#636b7d]">
+              Incoming player reports, issued sanctions, and staff actions
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <PillButton
               variant="ghost"
               size="xs"
               onClick={() => navigate('/tickets?bucket=chat')}
-              icon={<MessageSquareWarning className="h-3.5 w-3.5 text-indigo-400" />}
             >
-              Chat Reports
+              Chat Queue
             </PillButton>
             <PillButton
               variant="ghost"
               size="xs"
               onClick={() => navigate('/tickets?bucket=player')}
-              icon={<ShieldAlert className="h-3.5 w-3.5 text-amber-400" />}
             >
-              Game Reports
+              Game Queue
             </PillButton>
           </div>
         </div>
@@ -574,85 +414,102 @@ export function DashboardPage() {
           <EmptyState
             icon={<Activity className="h-5 w-5" />}
             title="All quiet on OrbitalSMP"
-            description="Incoming /report submissions, punishments, and staff actions stream here live."
+            description="Incoming reports, sanctions, and staff actions appear here in real time."
           />
         ) : (
-          <div className="divide-y divide-white/[0.06]">
+          <div className="divide-y divide-white/[0.05]">
             {data.liveFeed.map((item: any) => {
               const kindStr = String(item.kind || '');
-              const isReport = kindStr.includes('report') || kindStr === 'ticket' || kindStr === 'appeal';
+              const isReport =
+                kindStr.includes('report') ||
+                kindStr === 'ticket' ||
+                kindStr === 'appeal';
               const isPun = kindStr === 'punishment';
-              const badgeLabel =
+              const rawTag =
                 item.subType ||
                 (kindStr === 'chat_report'
-                  ? 'chat'
+                  ? 'Chat'
                   : kindStr === 'game_report'
-                    ? 'game'
+                    ? 'Game'
                     : kindStr === 'appeal'
-                      ? 'appeal'
+                      ? 'Appeal'
                       : item.status || item.severity || kindStr);
+              const badgeLabel =
+                String(rawTag).charAt(0).toUpperCase() + String(rawTag).slice(1);
               const tsVal = item.timestampMs ?? item.timestamp;
+
               return (
                 <div
                   key={`${item.kind}-${item.id}`}
-                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
+                  onClick={() => {
+                    if (item.ticketId) {
+                      navigate(`/tickets?id=${encodeURIComponent(item.ticketId)}`);
+                    } else if (item.targetUuid) {
+                      openInspector(item.targetUuid, 'overview');
+                    }
+                  }}
+                  className="group flex items-center justify-between gap-3 py-2.5 hover:bg-white/[0.02] px-2 -mx-2 rounded-lg transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {item.targetUuid ? (
                       <McAvatar
                         uuid={item.targetUuid}
                         username={item.targetName}
-                        size={34}
+                        size={30}
                       />
                     ) : (
-                      <div className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-white/[0.03]">
+                      <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[7px] bg-white/[0.035] ring-1 ring-white/[0.07]">
                         {isReport ? (
-                          <Inbox className="h-4 w-4 text-amber-400" />
+                          <Inbox className="h-3.5 w-3.5 text-amber-400" />
                         ) : isPun ? (
-                          <Gavel className="h-4 w-4 text-red-400" />
+                          <Gavel className="h-3.5 w-3.5 text-red-400" />
                         ) : (
-                          <Activity className="h-4 w-4 text-indigo-400" />
+                          <Activity className="h-3.5 w-3.5 text-indigo-400" />
                         )}
                       </div>
                     )}
 
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-xs font-semibold text-white">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[13px] font-medium text-[#f4f5f7]">
                           {item.title}
                         </span>
                         <StatusPill
                           tone={
                             isPun
-                              ? badgeLabel === 'pardoned'
+                              ? badgeLabel.toLowerCase() === 'pardoned'
                                 ? 'emerald'
                                 : 'crimson'
                               : isReport
-                                ? badgeLabel === 'chat'
+                                ? badgeLabel.toLowerCase() === 'chat'
                                   ? 'indigo'
-                                  : 'amber'
+                                : 'amber'
                                 : 'neutral'
                           }
                         >
                           {badgeLabel}
                         </StatusPill>
-                        {typeof item.aiConfidence === 'number' && item.aiConfidence > 0 && (
-                          <StatusPill tone="indigo">
-                            AI {Math.round(item.aiConfidence * 100)}%
-                          </StatusPill>
-                        )}
+                        {typeof item.aiConfidence === 'number' &&
+                          item.aiConfidence > 0 && (
+                            <span className="font-mono text-[10.5px] text-indigo-300">
+                              {Math.round(item.aiConfidence * 100)}% AI
+                            </span>
+                          )}
                       </div>
-                      <div className="mt-0.5 truncate text-xs text-[#6c7486]">
+                      <div className="truncate text-xs text-[#636b7d]">
                         {item.subtitle || `Actor: ${item.actor}`}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 ml-auto">
-                    <span className="font-mono text-[11px] text-[#6c7486]">
+                  <div
+                    className="flex items-center gap-2 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
                       {formatRelativeTime(tsVal)}
                     </span>
-                    {item.ticketId && (
+                    {item.ticketId ? (
                       <PillButton
                         variant="indigo"
                         size="xs"
@@ -662,15 +519,16 @@ export function DashboardPage() {
                       >
                         Triage
                       </PillButton>
-                    )}
-                    {item.targetUuid && (
-                      <PillButton
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => openInspector(item.targetUuid!, 'overview')}
-                      >
-                        Inspect
-                      </PillButton>
+                    ) : (
+                      item.targetUuid && (
+                        <PillButton
+                          variant="quiet"
+                          size="xs"
+                          onClick={() => openInspector(item.targetUuid!, 'overview')}
+                        >
+                          Inspect
+                        </PillButton>
+                      )
                     )}
                   </div>
                 </div>

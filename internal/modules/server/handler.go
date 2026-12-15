@@ -82,7 +82,7 @@ func (h *Handler) BootstrapIfConfigured(ctx context.Context) (*models.Server, er
 	}
 	name := h.cfg.BootstrapServerName
 	if name == "" {
-		name = "My Minecraft Server"
+		name = "OrbitalSMP"
 	}
 	domain := httpx.NormalizeServerDomain(h.cfg.BootstrapDomain)
 	if domain == "" {
@@ -265,7 +265,7 @@ func (h *Handler) registerWeb(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if !autoVerify {
 		verifyURL := fmt.Sprintf("https://%s/verify?token=%s", h.cfg.ModlDomain, srv.EmailVerificationToken)
-		_ = h.mailer.Send(srv.AdminEmail, "Verify your modl server registration",
+		_ = h.mailer.Send(srv.AdminEmail, fmt.Sprintf("[%s] Verify your server registration", srv.ServerName),
 			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", srv.ServerName, verifyURL, verifyURL))
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PublicRegistrationResponse{
@@ -293,7 +293,7 @@ func (h *Handler) registerCLI(w http.ResponseWriter, r *http.Request) {
 	}
 	if !autoVerify {
 		verifyURL := fmt.Sprintf("https://%s/verify?token=%s", h.cfg.ModlDomain, srv.EmailVerificationToken)
-		_ = h.mailer.Send(srv.AdminEmail, "Verify your modl server registration",
+		_ = h.mailer.Send(srv.AdminEmail, fmt.Sprintf("[%s] Verify your server registration", srv.ServerName),
 			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", srv.ServerName, verifyURL, verifyURL))
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.CliRegistrationResponse{

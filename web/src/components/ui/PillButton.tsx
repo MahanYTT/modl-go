@@ -1,10 +1,19 @@
 import React, { useCallback, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 
-export type PillVariant = 'primary' | 'indigo' | 'ghost' | 'danger' | 'success' | 'amber';
+export type PillVariant =
+  | 'primary'
+  | 'indigo'
+  | 'ghost'
+  | 'quiet'
+  | 'danger'
+  | 'success'
+  | 'amber';
+
 export type PillSize = 'xs' | 'sm' | 'md' | 'lg';
 
-export interface PillButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+export interface PillButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: PillVariant;
   size?: PillSize;
   loading?: boolean;
@@ -13,19 +22,20 @@ export interface PillButtonProps extends React.ButtonHTMLAttributes<HTMLButtonEl
 }
 
 const variantClasses: Record<PillVariant, string> = {
-  primary: 'candel-btn-primary',
-  indigo: 'candel-btn-indigo',
+  primary: 'candel-btn-primary font-semibold',
+  indigo: 'candel-btn-indigo font-semibold',
   ghost: 'candel-btn-ghost',
+  quiet: 'candel-btn-quiet',
   danger: 'candel-btn-danger',
-  success: 'candel-btn-success',
-  amber: 'candel-btn-amber',
+  success: 'candel-btn-success font-semibold',
+  amber: 'candel-btn-amber font-semibold',
 };
 
 const sizeClasses: Record<PillSize, string> = {
-  xs: 'h-7 px-2.5 text-[11px]',
-  sm: 'h-8 px-3.5 text-xs',
-  md: 'h-9 px-4 text-[13px]',
-  lg: 'h-11 px-6 text-sm',
+  xs: 'h-7 px-2.5 gap-1.5 text-[11.5px] [&_.pill-icon>svg]:size-3',
+  sm: 'h-8 px-3.5 gap-1.5 text-xs [&_.pill-icon>svg]:size-3.5',
+  md: 'h-9 px-4 gap-2 text-[13px] [&_.pill-icon>svg]:size-3.5',
+  lg: 'h-11 px-6 gap-2.5 text-sm [&_.pill-icon>svg]:size-4',
 };
 
 export const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
@@ -41,6 +51,7 @@ export const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
       disabled,
       onMouseEnter,
       onMouseMove,
+      onMouseLeave,
       ...rest
     },
     externalRef,
@@ -63,44 +74,64 @@ export const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
       const el = innerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      el.style.setProperty('--x', `${e.clientX - rect.left}px`);
-      el.style.setProperty('--y', `${e.clientY - rect.top}px`);
+      el.style.setProperty('--x', `${(e.clientX - rect.left).toFixed(1)}px`);
+      el.style.setProperty('--y', `${(e.clientY - rect.top).toFixed(1)}px`);
     }, []);
 
-    const handleEnter = useCallback(
-      (e: React.MouseEvent<HTMLButtonElement>) => {
-        trackOrigin(e);
-        onMouseEnter?.(e);
-      },
-      [trackOrigin, onMouseEnter],
-    );
-
-    const handleMove = useCallback(
-      (e: React.MouseEvent<HTMLButtonElement>) => {
-        trackOrigin(e);
-        onMouseMove?.(e);
-      },
-      [trackOrigin, onMouseMove],
-    );
+    const hasLabel = Boolean(children);
 
     return (
       <button
         ref={setRef}
         type={rest.type ?? 'button'}
         disabled={disabled || loading}
-        onMouseEnter={handleEnter}
-        onMouseMove={handleMove}
+        onMouseEnter={(e) => {
+          trackOrigin(e);
+          onMouseEnter?.(e);
+        }}
+        onMouseMove={(e) => {
+          trackOrigin(e);
+          onMouseMove?.(e);
+        }}
+        onMouseLeave={(e) => {
+          trackOrigin(e);
+          onMouseLeave?.(e);
+        }}
         className={`candel-btn ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
         {...rest}
       >
         {loading ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+          <span
+            className={`pill-icon relative z-[1] flex shrink-0 items-center ${
+              hasLabel ? '-ml-0.5' : ''
+            }`}
+          >
+            <Loader2 className="animate-spin" />
+          </span>
         ) : (
-          icon && <span className="shrink-0 flex items-center">{icon}</span>
+          icon && (
+            <span
+              className={`pill-icon relative z-[1] flex shrink-0 items-center ${
+                hasLabel ? '-ml-0.5' : ''
+              }`}
+            >
+              {icon}
+            </span>
+          )
         )}
-        {children && <span>{children}</span>}
+        {hasLabel && (
+          <span className="relative z-[1] inline-flex items-center gap-1.5">
+            {children}
+          </span>
+        )}
         {rightIcon && !loading && (
-          <span className="shrink-0 flex items-center">{rightIcon}</span>
+          <span
+            className={`pill-icon relative z-[1] flex shrink-0 items-center opacity-85 ${
+              hasLabel ? '-mr-0.5' : ''
+            }`}
+          >
+            {rightIcon}
+          </span>
         )}
       </button>
     );

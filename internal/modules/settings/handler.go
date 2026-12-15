@@ -215,7 +215,7 @@ func (h *Handler) invalidate(serverID string) {
 // --- General settings ---
 
 func defaultGeneralSettings(srv *models.Server) *modlv1.GeneralSettings {
-	name := "modl"
+	name := "OrbitalSMP"
 	if srv != nil && srv.ServerName != "" {
 		name = srv.ServerName
 	}
@@ -229,6 +229,9 @@ func (h *Handler) getGeneralSettings(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	gs := defaultGeneralSettings(srv)
 	ver, upd, _ := h.loadSetting(r.Context(), srv.ID, "general", gs)
+	if strings.EqualFold(strings.TrimSpace(gs.ServerDisplayName), "modl") {
+		gs.ServerDisplayName = "OrbitalSMP"
+	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.GeneralSettingsEnvelope{Data: gs, Meta: metaPB(ver, upd)})
 }
 
@@ -475,7 +478,7 @@ func (h *Handler) dismissAISuggestion(w http.ResponseWriter, r *http.Request) {
 
 func defaultWebhooks() *modlv1.WebhookSettings {
 	return &modlv1.WebhookSettings{
-		BotName:       "modl",
+		BotName:       "OrbitalSMP Moderation",
 		Notifications: &modlv1.WebhookNotificationSettings{},
 		EmbedTemplates: &modlv1.WebhookEmbedTemplates{
 			NewTickets:     &modlv1.WebhookEmbedTemplate{},
@@ -489,6 +492,9 @@ func (h *Handler) getWebhooks(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	ws := defaultWebhooks()
 	_, _, _ = h.loadSetting(r.Context(), srv.ID, "webhooks", ws)
+	if strings.EqualFold(strings.TrimSpace(ws.BotName), "modl") {
+		ws.BotName = "OrbitalSMP Moderation"
+	}
 	httpx.WriteProto(w, r, http.StatusOK, ws)
 }
 
@@ -530,7 +536,7 @@ func (h *Handler) testWebhook(w http.ResponseWriter, r *http.Request) {
 	payload, _ := json.Marshal(map[string]any{
 		"username": ws.BotName,
 		"embeds": []map[string]any{{
-			"title":       "modl.gg Webhook Test",
+			"title":       "OrbitalSMP Webhook Test",
 			"description": "Your Discord webhook is configured correctly.",
 			"color":       5793266,
 		}},
@@ -1220,8 +1226,8 @@ func (h *Handler) getPublicSettings(w http.ResponseWriter, r *http.Request) {
 	tfStruct, _ := structpb.NewStruct(tfMap)
 
 	display := gs.ServerDisplayName
-	if strings.TrimSpace(display) == "" {
-		display = "modl"
+	if strings.TrimSpace(display) == "" || strings.EqualFold(strings.TrimSpace(display), "modl") {
+		display = "OrbitalSMP"
 	}
 	lang := gs.DefaultLanguage
 	if strings.TrimSpace(lang) == "" {
