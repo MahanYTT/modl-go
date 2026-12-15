@@ -510,8 +510,20 @@ export function KnowledgebaseSettingsTab() {
   const [artTitle, setArtTitle] = useState('');
   const [artContent, setArtContent] = useState('');
 
+  const [hpCards, setHpCards] = useState<any[]>([]);
+  const [cardTitle, setCardTitle] = useState('');
+  const [cardDesc, setCardDesc] = useState('');
+  const [cardUrl, setCardUrl] = useState('');
+  const [cardBtn, setCardBtn] = useState('Open Link');
+
   const [migStatus, setMigStatus] = useState<any | null>(null);
   const [startingMig, setStartingMig] = useState(false);
+
+  const loadHpCards = () => {
+    apiFetch<any>('/v1/panel/homepage-cards')
+      .then((r) => setHpCards(Array.isArray(r?.cards) ? r.cards : []))
+      .catch(() => {});
+  };
 
   const loadKb = () => {
     apiFetch<any>('/v1/panel/knowledgebase/categories')
@@ -525,6 +537,7 @@ export function KnowledgebaseSettingsTab() {
 
   useEffect(() => {
     loadKb();
+    loadHpCards();
     apiFetch<any>('/v1/panel/migration/status')
       .then(setMigStatus)
       .catch(() => {});
@@ -690,6 +703,108 @@ export function KnowledgebaseSettingsTab() {
             </div>
           ))}
         </div>
+      </GlassPanel>
+
+      {/* Portal Homepage Quick Cards CRUD */}
+      <GlassPanel className="p-5 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-white">
+            Public Portal Quick-Link Cards
+          </h3>
+          <p className="text-xs text-[#6c7486]">
+            Highlight Discord, Store, Wiki, or Appeal Guidelines at the top of /portal
+          </p>
+        </div>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!cardTitle.trim()) return;
+            try {
+              await apiFetch('/v1/panel/homepage-cards', {
+                method: 'POST',
+                body: {
+                  title: cardTitle.trim(),
+                  description: cardDesc.trim(),
+                  actionType: 'link',
+                  actionUrl: cardUrl.trim() || '/portal',
+                  actionButtonText: cardBtn.trim() || 'Open',
+                  isEnabled: true,
+                },
+              });
+              setCardTitle('');
+              setCardDesc('');
+              setCardUrl('');
+              toast({ title: 'Portal quick card added' });
+              loadHpCards();
+            } catch (err: any) {
+              toast({ title: 'Could not create card', description: err?.message, tone: 'error' });
+            }
+          }}
+          className="grid grid-cols-1 sm:grid-cols-4 gap-2.5"
+        >
+          <input
+            type="text"
+            value={cardTitle}
+            onChange={(e) => setCardTitle(e.target.value)}
+            placeholder="Card title (e.g. Orbital Discord)…"
+            className="rounded-xl glass-input px-3 py-2 text-xs"
+          />
+          <input
+            type="text"
+            value={cardDesc}
+            onChange={(e) => setCardDesc(e.target.value)}
+            placeholder="Short description…"
+            className="rounded-xl glass-input px-3 py-2 text-xs"
+          />
+          <input
+            type="text"
+            value={cardUrl}
+            onChange={(e) => setCardUrl(e.target.value)}
+            placeholder="https://discord.gg/..."
+            className="rounded-xl glass-input px-3 py-2 font-mono text-xs"
+          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={cardBtn}
+              onChange={(e) => setCardBtn(e.target.value)}
+              placeholder="CTA label"
+              className="w-24 rounded-xl glass-input px-2.5 py-2 text-xs"
+            />
+            <PillButton type="submit" variant="primary" size="sm">
+              Add Card
+            </PillButton>
+          </div>
+        </form>
+
+        {hpCards.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {hpCards.map((c: any) => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-white truncate">{c.title}</div>
+                  <div className="font-mono text-[10px] text-[#6c7486] truncate">
+                    {c.actionUrl}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    apiFetch(`/v1/panel/homepage-cards/${c.id}`, {
+                      method: 'DELETE',
+                    }).then(loadHpCards)
+                  }
+                  className="text-[#6c7486] hover:text-red-400 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </GlassPanel>
 
       {/* LiteBans Migration Card */}

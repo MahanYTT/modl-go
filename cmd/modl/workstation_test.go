@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/textproto"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,7 +129,7 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 		t.Fatalf("assignMinecraftPlayer for super-admin failed: code=%d out=%v", code, assignOut)
 	}
 
-	// 4. Create a Chat Report via MC V1 endpoint & run AI Verdict analysis + 1-click Apply Recommended Punishment
+	// 4. Create a Chat Report via MC V1 endpoint — verify Auto-AI Verdict ran synchronously on creation!
 	repPayload, _ := json.Marshal(map[string]any{
 		"creatorUuid":        adminMCUUID,
 		"creatorName":        "MahanYTT",
@@ -159,14 +162,40 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 		t.Fatalf("missing ticket id in %v", createdTkt)
 	}
 
-	// Trigger on-demand AI verdict
+	// Verify Auto-AI verdict was populated immediately on report creation
+	code, initTriage := jsonReq(http.MethodGet, "/api/v1/panel/tickets/triage?bucket=chat&status=open", nil)
+	if code != 200 || int(initTriage["total"].(float64)) < 1 {
+		t.Fatalf("GET initial ticket triage failed: code=%d body=%v", code, initTriage)
+	}
+	tktObj, _ := initTriage["tickets"].([]any)[0].(map[string]any)
+	if tktObj == nil || tktObj["aiAnalysis"] == nil {
+		t.Fatalf("expected auto-AI verdict on incoming report creation, got: %v", initTriage)
+	}
+
+	// Trigger on-demand AI verdict & batch AI scan
 	code, aiOut := jsonReq(http.MethodPost, "/api/v1/panel/tickets/"+ticketID+"/ai-analyze", map[string]any{})
 	if code != 200 || aiOut["success"] != true {
 		t.Fatalf("ai-analyze failed: code=%d out=%v", code, aiOut)
 	}
+	code, batchAiOut := jsonReq(http.MethodPost, "/api/v1/panel/tickets/ai-analyze-batch", map[string]any{
+		"ticketIds": []string{ticketID},
+		"force":     true,
+	})
+	if code != 200 || batchAiOut["success"] != true {
+		t.Fatalf("ai-analyze-batch failed: code=%d out=%v", code, batchAiOut)
+	}
+
+	// Bulk triage claim + priority
+	code, bulkTriageOut := jsonReq(http.MethodPost, "/api/v1/panel/tickets/triage/bulk", map[string]any{
+		"ticketIds": []string{ticketID},
+		"action":    "claim",
+	})
+	if code != 200 || int(bulkTriageOut["updated"].(float64)) != 1 {
+		t.Fatalf("bulk triage claim failed: code=%d out=%v", code, bulkTriageOut)
+	}
 
 	// Triage inbox endpoint returns smart counts & ticket
-	code, triageOut := jsonReq(http.MethodGet, "/api/v1/panel/tickets/triage?bucket=chat&status=open", nil)
+	code, triageOut := jsonReq(http.MethodGet, "/api/v1/panel/tickets/triage?bucket=chat&status=claimed", nil)
 	if code != 200 || int(triageOut["total"].(float64)) < 1 {
 		t.Fatalf("tickets triage failed: code=%d out=%v", code, triageOut)
 	}
@@ -177,7 +206,75 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 		t.Fatalf("ai-apply-punishment failed: code=%d out=%v", code, applyOut)
 	}
 
-	// 5. Verify Punishments Ledger, Players Directory, Command Center, Spotlight, Logs Stream & Context
+	// 5. Staff Evidence Upload + Localhost SSRF-safe Relative URL Proof Attachment + Bulk Ledger Pardon
+	var mpBuf bytes.Buffer
+	mpWriter := multipart.NewWriter(&mpBuf)
+	_ = mpWriter.WriteField("uploadType", "evidence")
+	partHeader := make(textproto.MIMEHeader)
+	partHeader.Set("Content-Disposition", `form-data; name="file"; filename="xray_proof.png"`)
+	partHeader.Set("Content-Type", "image/png")
+	part, _ := mpWriter.CreatePart(partHeader)
+	// Minimal valid 1x1 PNG header + bytes
+	pngBytes := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+	}
+	_, _ = part.Write(pngBytes)
+	_ = mpWriter.Close()
+
+	upReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/panel/media/staff-upload", &mpBuf)
+	upReq.Header.Set("Origin", ts.URL)
+	upReq.Header.Set("Content-Type", mpWriter.FormDataContentType())
+	upResp, err := client.Do(upReq)
+	if err != nil || upResp.StatusCode != 200 {
+		t.Fatalf("staff-upload failed: err=%v resp=%v", err, upResp)
+	}
+	var upOut map[string]any
+	_ = json.NewDecoder(upResp.Body).Decode(&upOut)
+	_ = upResp.Body.Close()
+	relURL, _ := upOut["relativeUrl"].(string)
+	if !strings.HasPrefix(relURL, "/v1/public/media/file/") {
+		t.Fatalf("expected relativeUrl starting with /v1/public/media/file/, got %q (%v)", relURL, upOut)
+	}
+
+	// Verify uploaded media file is publicly readable via relativeUrl
+	mediaResp, err := client.Get(ts.URL + relURL)
+	if err != nil || mediaResp.StatusCode != 200 {
+		t.Fatalf("GET %s failed: err=%v resp=%v", relURL, err, mediaResp)
+	}
+	_ = mediaResp.Body.Close()
+
+	// Inspect ledger to get created punishment ID, attach proof via relativeUrl, then bulk pardon
+	c, ledgerOut := jsonReq(http.MethodGet, "/api/v1/panel/punishments/ledger", nil)
+	if c != 200 || int(ledgerOut["total"].(float64)) < 1 {
+		t.Fatalf("punishments ledger failed: code=%d body=%v", c, ledgerOut)
+	}
+	firstPunishment := ledgerOut["items"].([]any)[0].(map[string]any)
+	punishID := firstPunishment["id"].(string)
+
+	c, evOut := jsonReq(http.MethodPost, "/api/v1/panel/players/"+suspectUUID+"/punishments/"+punishID+"/evidence", map[string]any{
+		"type":        "screenshot",
+		"description": "Survival chat screenshot",
+		"fileUrl":     relURL,
+	})
+	if c != 200 {
+		t.Fatalf("attach relativeUrl evidence failed: code=%d out=%v", c, evOut)
+	}
+
+	c, bulkPunishOut := jsonReq(http.MethodPost, "/api/v1/panel/punishments/ledger/bulk", map[string]any{
+		"action": "pardon",
+		"reason": "Appeal accepted during test",
+		"items": []map[string]any{
+			{"playerUuid": suspectUUID, "punishmentId": punishID},
+		},
+	})
+	if c != 200 || int(bulkPunishOut["updated"].(float64)) != 1 {
+		t.Fatalf("bulk ledger pardon failed: code=%d out=%v", c, bulkPunishOut)
+	}
+
+	// 6. Verify Players Directory, Command Center, Spotlight, Logs Stream & Context
 	c, pLogs := jsonReq(http.MethodGet, "/api/v1/panel/players/"+suspectUUID+"/logs", nil)
 	if c != 200 || int(pLogs["count"].(float64)) < 1 {
 		t.Fatalf("player scoped logs failed: code=%d body=%v", c, pLogs)
@@ -197,6 +294,7 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 		"/api/v1/panel/logs/context?kind=chat&id=" + logID + "&window=20",
 		"/api/v1/panel/settings/punishment-types",
 		"/api/v1/panel/settings/ai-punishment-types",
+		"/api/v1/panel/analytics/overview",
 	} {
 		c, body := jsonReq(http.MethodGet, ep, nil)
 		if c != 200 {

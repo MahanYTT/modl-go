@@ -43,6 +43,7 @@ import type {
   PunishmentType,
   TerminalLogEntry,
 } from '../lib/types';
+import { EvidenceGallery, EvidenceUploader } from './ui/EvidenceUploader';
 import { PillButton } from './ui/PillButton';
 import {
   EmptyState,
@@ -705,14 +706,14 @@ export function PlayerInspectorDrawer() {
             <div className="space-y-5">
               {/* Skin Render + Telemetry Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-4">
-                <GlassPanel className="flex flex-col items-center justify-center p-4">
+                <GlassPanel className="flex flex-col items-center justify-center p-4 bg-gradient-to-b from-indigo-500/[0.06] to-transparent">
                   <McAvatar
                     uuid={player?.minecraftUuid || uuid}
                     username={player?.username}
-                    size={56}
+                    size={68}
                     body
                   />
-                  <span className="mt-2 font-mono text-[10px] text-[#6c7486]">
+                  <span className="mt-2.5 font-mono text-[10px] tracking-wider text-[#6c7486]">
                     SKIN RENDER
                   </span>
                 </GlassPanel>
@@ -1082,7 +1083,7 @@ export function PlayerInspectorDrawer() {
                         className="w-full rounded-xl glass-input px-3 py-2 text-xs"
                       />
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-2.5">
                       <div>
                         <label className="block text-[11px] font-medium text-[#a1a8b8] mb-1">
                           Proof / Evidence Note
@@ -1097,14 +1098,16 @@ export function PlayerInspectorDrawer() {
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-[#a1a8b8] mb-1">
-                          Evidence URL (optional)
+                          Evidence File or Link (Drop file, Paste Ctrl+V, or URL)
                         </label>
-                        <input
-                          type="url"
+                        <EvidenceUploader
+                          uploadType="evidence"
+                          compact
                           value={evidenceUrl}
-                          onChange={(e) => setEvidenceUrl(e.target.value)}
-                          placeholder="https://..."
-                          className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+                          onChange={setEvidenceUrl}
+                          onUploaded={(file) => {
+                            if (!evidenceText.trim()) setEvidenceText(file.fileName);
+                          }}
                         />
                       </div>
                     </div>
@@ -1259,28 +1262,11 @@ export function PlayerInspectorDrawer() {
                       </div>
 
                       {Array.isArray(p.evidence) && p.evidence.length > 0 && (
-                        <div className="rounded-xl bg-white/[0.025] p-2.5 space-y-1">
+                        <div className="rounded-xl bg-white/[0.025] p-2.5 space-y-2">
                           <div className="text-[10px] font-semibold uppercase tracking-wider text-[#a1a8b8]">
                             Attached Proof ({p.evidence.length})
                           </div>
-                          {p.evidence.map((ev, idx) => (
-                            <div
-                              key={idx}
-                              className="flex items-center justify-between gap-2 text-xs text-[#d6dbe6]"
-                            >
-                              <span className="truncate">{ev.text || ev.fileName || ev.url}</span>
-                              {ev.url && (
-                                <a
-                                  href={ev.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="font-mono text-[11px] text-indigo-400 hover:underline shrink-0"
-                                >
-                                  Open ↗
-                                </a>
-                              )}
-                            </div>
-                          ))}
+                          <EvidenceGallery items={p.evidence} />
                         </div>
                       )}
                     </GlassPanel>
@@ -1587,14 +1573,15 @@ export function PlayerInspectorDrawer() {
           {actionPunishment?.mode === 'evidence' && (
             <div>
               <label className="block text-xs text-[#a1a8b8] mb-1">
-                Evidence Link (optional)
+                Evidence Screenshot / Clip / URL (Drop file or Ctrl+V paste)
               </label>
-              <input
-                type="url"
+              <EvidenceUploader
+                uploadType="evidence"
                 value={modEvUrl}
-                onChange={(e) => setModEvUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+                onChange={setModEvUrl}
+                onUploaded={(file) => {
+                  if (!modReason.trim()) setModReason(file.fileName);
+                }}
               />
             </div>
           )}

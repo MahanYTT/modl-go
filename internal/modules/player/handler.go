@@ -52,6 +52,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Post("/", h.panelCreatePlayer)
 			r.Get("/punishments/search", h.panelSearchPunishments)
 			r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
+		r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
 			r.Get("/punishments/{punishmentId}", h.panelGetPunishmentByID)
 			r.Get("/punishments/{punishmentId}/linked-bans", h.panelGetLinkedBans)
 			r.Get("/{uuid}", h.panelGetPlayer)
@@ -72,6 +73,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(httpx.RequirePanelPolicy(h.perms, models.AccessPolicy{Rule: models.RulePlayerAccess}))
 		r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
+		r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
 	})
 }
 

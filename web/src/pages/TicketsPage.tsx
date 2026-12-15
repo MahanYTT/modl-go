@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
+  CheckSquare,
   Gavel,
+  HelpCircle,
+  Paperclip,
   Inbox,
   MessageSquare,
   MessageSquareWarning,
@@ -31,6 +35,11 @@ import type {
   TicketLabel,
   TriageTicket,
 } from '../lib/types';
+import {
+  EvidenceGallery,
+  EvidenceUploader,
+  type UploadedEvidenceFile,
+} from '../components/ui/EvidenceUploader';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
@@ -73,9 +82,18 @@ export function TicketsPage() {
   const [labels, setLabels] = useState<TicketLabel[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
 
-  // Composer state
+  // Multi-select bulk triage + shortcuts cheat-sheet state
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [batchAiBusy, setBatchAiBusy] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Composer state + media attachment
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [draft, setDraft] = useState('');
+  const [showAttachBox, setShowAttachBox] = useState(false);
+  const [replyAttachmentUrl, setReplyAttachmentUrl] = useState('');
+  const [replyAttachmentMeta, setReplyAttachmentMeta] = useState<UploadedEvidenceFile | null>(null);
   const [sending, setSending] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
 
@@ -137,6 +155,14 @@ export function TicketsPage() {
 
       setTickets(list);
       setCounts(res?.counts || {});
+      setCheckedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const keep = new Set<string>();
+        for (const item of list) {
+          if (prev.has(item.id)) keep.add(item.id);
+        }
+        return keep;
+      });
       setSelectedId((prev) => {
         if (paramId) return paramId;
         if (prev && list.some((t) => t.id === prev)) return prev;
@@ -255,8 +281,13 @@ export function TicketsPage() {
         tag === 'textarea' ||
         tag === 'select' ||
         (e.target as HTMLElement)?.isContentEditable;
-      if (isEditable || e.metaKey || e.ctrlKey || e.altKey || createOpen) return;
+      if (isEditable || e.metaKey || e.ctrlKey || e.altKey || createOpen || shortcutsOpen) return;
 
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
       const key = e.key.toLowerCase();
       if (key === '/') {
         e.preventDefault();
@@ -283,6 +314,14 @@ export function TicketsPage() {
       } else if (key === 'p' && selectedTicket) {
         e.preventDefault();
         handlePunishReported(selectedTicket);
+      } else if (key === 'x' && selectedTicket) {
+        e.preventDefault();
+        setCheckedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(selectedTicket.id)) next.delete(selectedTicket.id);
+          else next.add(selectedTicket.id);
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -292,10 +331,78 @@ export function TicketsPage() {
     selectedId,
     selectedTicket,
     createOpen,
+    shortcutsOpen,
     handleClaim,
     handleResolveOrReopen,
     handlePunishReported,
   ]);
+
+  const toggleChecked = (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkAction = async (
+    action: 'claim' | 'unclaim' | 'resolve' | 'dismiss' | 'priority',
+    priority?: string,
+  ) => {
+    const ids = Array.from(checkedIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await apiFetch<{ updated?: number }>('/v1/panel/tickets/triage/bulk', {
+        method: 'POST',
+        body: {
+          ticketIds: ids,
+          action,
+          priority,
+        },
+      });
+      toast({
+        title: `Updated ${res?.updated ?? ids.length} ticket(s) (${action})`,
+        tone: 'success',
+      });
+      setCheckedIds(new Set());
+      await loadTriage();
+      await refreshLiveKpis();
+    } catch (err: any) {
+      toast({ title: 'Bulk triage failed', description: err?.message, tone: 'error' });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBatchAIScan = async (onlySelected = false) => {
+    const ids = onlySelected ? Array.from(checkedIds) : [];
+    setBatchAiBusy(true);
+    try {
+      const res = await apiFetch<{ analyzed?: number }>(
+        '/v1/panel/tickets/ai-analyze-batch',
+        {
+          method: 'POST',
+          body: {
+            ticketIds: ids.length > 0 ? ids : undefined,
+            force: ids.length > 0,
+          },
+        },
+      );
+      toast({
+        title: `AI Triage scanned ${res?.analyzed ?? 0} report(s)`,
+        tone: 'success',
+      });
+      if (onlySelected) setCheckedIds(new Set());
+      await loadTriage();
+    } catch (err: any) {
+      toast({ title: 'Batch AI scan failed', description: err?.message, tone: 'error' });
+    } finally {
+      setBatchAiBusy(false);
+    }
+  };
 
   const handleRunAI = async () => {
     if (!selectedTicket) return;
@@ -364,31 +471,48 @@ export function TicketsPage() {
 
   const handleSendComposer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTicket || !draft.trim()) return;
+    if (!selectedTicket || (!draft.trim() && !replyAttachmentUrl.trim())) return;
     setSending(true);
     try {
       if (composerMode === 'reply') {
+        const attachments = replyAttachmentUrl.trim()
+          ? [
+              {
+                url: replyAttachmentUrl.trim(),
+                fileName: replyAttachmentMeta?.fileName || 'Attachment',
+                contentType: replyAttachmentMeta?.contentType || '',
+              },
+            ]
+          : undefined;
         await apiFetch(`/v1/panel/tickets/${selectedTicket.id}/replies`, {
           method: 'POST',
           body: {
             name: user?.minecraftUsername || user?.username || 'Staff',
-            content: draft.trim(),
+            content: draft.trim() || `Attached proof: ${replyAttachmentMeta?.fileName || replyAttachmentUrl.trim()}`,
             staff: true,
             type: 'staff',
+            attachments,
           },
         });
         toast({ title: 'Reply sent' });
       } else {
+        const noteBody = replyAttachmentUrl.trim()
+          ? `${draft.trim()}
+Attachment: ${replyAttachmentUrl.trim()}`.trim()
+          : draft.trim();
         await apiFetch(`/v1/panel/tickets/${selectedTicket.id}/notes`, {
           method: 'POST',
           body: {
-            text: draft.trim(),
+            text: noteBody,
             issuerName: user?.minecraftUsername || user?.username || 'Staff',
           },
         });
         toast({ title: 'Internal staff note saved' });
       }
       setDraft('');
+      setReplyAttachmentUrl('');
+      setReplyAttachmentMeta(null);
+      setShowAttachBox(false);
       await loadTriage();
     } catch (err: any) {
       toast({ title: 'Send failed', description: err?.message, tone: 'error' });
@@ -574,6 +698,27 @@ export function TicketsPage() {
             </div>
 
             <PillButton
+              variant="ghost"
+              size="sm"
+              loading={batchAiBusy}
+              icon={<Sparkles className="h-3.5 w-3.5 text-indigo-300" />}
+              onClick={() => handleBatchAIScan(false)}
+              title="Run AI Triage across open unanalyzed reports"
+            >
+              AI Scan Queue
+            </PillButton>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              className="rounded-full border border-white/[0.1] bg-white/[0.03] p-1.5 text-[#a1a8b8] hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
+              title="Keyboard Shortcuts (?)"
+              aria-label="Keyboard Shortcuts"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+
+            <PillButton
               variant="primary"
               size="sm"
               icon={<Plus className="h-3.5 w-3.5" />}
@@ -650,7 +795,26 @@ export function TicketsPage() {
         {/* LEFT PANE: Triage Queue */}
         <GlassPanel className="flex flex-col overflow-hidden min-h-0">
           <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-2.5 text-[11px] text-[#6c7486]">
-            <span className="font-mono">{tickets.length} item(s)</span>
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={tickets.length > 0 && checkedIds.size === tickets.length}
+                onChange={() => {
+                  if (checkedIds.size === tickets.length) {
+                    setCheckedIds(new Set());
+                  } else {
+                    setCheckedIds(new Set(tickets.map((x) => x.id)));
+                  }
+                }}
+                aria-label="Select all tickets in queue"
+                className="rounded accent-indigo-500 cursor-pointer"
+              />
+              <span className="font-mono">
+                {checkedIds.size > 0
+                  ? `${checkedIds.size} / ${tickets.length} selected`
+                  : `${tickets.length} item(s)`}
+              </span>
+            </label>
             <button
               type="button"
               onClick={loadTriage}
@@ -674,19 +838,34 @@ export function TicketsPage() {
                 const isChat = t.type === 'chat';
                 const isGame = t.type === 'player';
                 const conf = t.aiAnalysis?.confidence;
+                const isChecked = checkedIds.has(t.id);
                 return (
-                  <button
+                  <div
                     key={t.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedId(t.id)}
+                    onKeyDown={(ev) => {
+                      if (ev.key === 'Enter' || ev.key === ' ') setSelectedId(t.id);
+                    }}
                     className={`w-full p-3.5 text-left transition-all cursor-pointer ${
                       selected
                         ? 'bg-indigo-500/14 border-l-2 border-l-indigo-400'
-                        : 'hover:bg-white/[0.03]'
+                        : isChecked
+                          ? 'bg-indigo-500/[0.07]'
+                          : 'hover:bg-white/[0.03]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onClick={(ev) => ev.stopPropagation()}
+                          onChange={() => toggleChecked(t.id)}
+                          aria-label={`Select ticket #${t.id}`}
+                          className="rounded accent-indigo-500 cursor-pointer mr-0.5 shrink-0"
+                        />
                         <span className="font-mono text-[11px] font-semibold text-indigo-300">
                           #{t.id}
                         </span>
@@ -742,7 +921,7 @@ export function TicketsPage() {
                         )}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -1140,6 +1319,12 @@ export function TicketsPage() {
                       <p className="text-xs text-[#e5e7eb] whitespace-pre-wrap leading-relaxed">
                         {rp.content}
                       </p>
+                      {Array.isArray((rp as any).attachments) &&
+                        (rp as any).attachments.length > 0 && (
+                          <div className="mt-2.5">
+                            <EvidenceGallery items={(rp as any).attachments} />
+                          </div>
+                        )}
                     </div>
                   ))}
 
@@ -1196,6 +1381,18 @@ export function TicketsPage() {
                       <StickyNote className="h-3 w-3" />
                       <span>Internal Note</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAttachBox((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                        showAttachBox || replyAttachmentUrl
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                          : 'text-[#6c7486] hover:text-white'
+                      }`}
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>{replyAttachmentUrl ? '1 File Attached' : 'Attach Media'}</span>
+                    </button>
                   </div>
 
                   {/* Quick Responses Pills */}
@@ -1221,6 +1418,16 @@ export function TicketsPage() {
                   )}
                 </div>
 
+                {showAttachBox && (
+                  <EvidenceUploader
+                    uploadType="ticket"
+                    compact
+                    value={replyAttachmentUrl}
+                    onChange={setReplyAttachmentUrl}
+                    onUploaded={(file) => setReplyAttachmentMeta(file)}
+                  />
+                )}
+
                 <div className="flex items-end gap-2">
                   <textarea
                     rows={2}
@@ -1242,7 +1449,7 @@ export function TicketsPage() {
                     size="md"
                     loading={sending}
                     disabled={
-                      !draft.trim() ||
+                      (!draft.trim() && !replyAttachmentUrl.trim()) ||
                       (selectedTicket.locked && composerMode === 'reply')
                     }
                     icon={<Send className="h-3.5 w-3.5" />}
@@ -1255,6 +1462,115 @@ export function TicketsPage() {
           )}
         </GlassPanel>
       </div>
+
+      {/* Floating Liner-style Glass Bulk Triage Bar */}
+      {checkedIds.size > 0 && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 glass-surface-elevated rounded-full border border-indigo-400/35 px-4 py-2.5 shadow-2xl flex flex-wrap items-center gap-2 animate-panel-in">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-white pr-1">
+            <CheckSquare className="h-3.5 w-3.5 text-indigo-400" />
+            <span className="font-mono font-bold text-indigo-300">
+              {checkedIds.size}
+            </span>
+            <span>selected</span>
+          </div>
+
+          <PillButton
+            variant="ghost"
+            size="xs"
+            loading={bulkBusy}
+            icon={<UserCheck className="h-3 w-3" />}
+            onClick={() => handleBulkAction('claim')}
+          >
+            Claim
+          </PillButton>
+
+          <PillButton
+            variant="success"
+            size="xs"
+            loading={bulkBusy}
+            icon={<CheckCircle2 className="h-3 w-3" />}
+            onClick={() => handleBulkAction('resolve')}
+          >
+            Resolve
+          </PillButton>
+
+          <PillButton
+            variant="ghost"
+            size="xs"
+            loading={bulkBusy}
+            onClick={() => handleBulkAction('dismiss')}
+          >
+            Dismiss
+          </PillButton>
+
+          <PillButton
+            variant="amber"
+            size="xs"
+            loading={bulkBusy}
+            icon={<AlertCircle className="h-3 w-3" />}
+            onClick={() => handleBulkAction('priority', 'high')}
+          >
+            High Priority
+          </PillButton>
+
+          <PillButton
+            variant="indigo"
+            size="xs"
+            loading={batchAiBusy}
+            icon={<Sparkles className="h-3 w-3" />}
+            onClick={() => handleBatchAIScan(true)}
+          >
+            AI Scan
+          </PillButton>
+
+          <button
+            type="button"
+            onClick={() => setCheckedIds(new Set())}
+            className="rounded-full p-1 text-[#a1a8b8] hover:bg-white/[0.08] hover:text-white cursor-pointer"
+            title="Clear selection"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Cheat-Sheet Modal */}
+      <Modal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        title="Triage Keyboard Shortcuts"
+        subtitle="Navigate and clear the OrbitalSMP report queue without leaving the keyboard"
+        footer={
+          <PillButton variant="primary" size="sm" onClick={() => setShortcutsOpen(false)}>
+            Got it
+          </PillButton>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          {[
+            { keys: ['J', 'K'], label: 'Step next / previous report' },
+            { keys: ['X'], label: 'Select / deselect for bulk triage' },
+            { keys: ['C'], label: 'Claim / unclaim active report' },
+            { keys: ['R'], label: 'Resolve or reopen active report' },
+            { keys: ['P'], label: 'Open 1-Click Punish drawer' },
+            { keys: ['/'], label: 'Focus queue search filter' },
+            { keys: ['⌘', 'K'], label: 'Global Spotlight Command Palette' },
+            { keys: ['?'], label: 'Show this shortcuts reference' },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5"
+            >
+              <span className="text-[#d6dbe6]">{item.label}</span>
+              <div className="flex items-center gap-1 shrink-0">
+                {item.keys.map((k) => (
+                  <Kbd key={k}>{k}</Kbd>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </Modal>
 
       {/* Create Ticket / Report Modal */}
       <Modal

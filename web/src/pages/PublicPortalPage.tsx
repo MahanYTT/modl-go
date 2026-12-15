@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   BookOpen,
+  CheckCircle2,
+  ExternalLink,
   Gavel,
   Inbox,
+  KeyRound,
   Send,
   Shield,
+  Sparkles,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { ApiError, apiFetch } from '../lib/api';
 import { useWorkstation } from '../lib/context';
-import { formatTimestamp } from '../lib/format';
+import { formatCountdown, formatTimestamp } from '../lib/format';
 import { PillButton } from '../components/ui/PillButton';
 import { GlassPanel, StatusPill } from '../components/ui/Primitives';
 
@@ -22,6 +26,7 @@ export function PublicPortalPage({
   const { publicSettings, user, toast } = useWorkstation();
   const navigate = useNavigate();
   const params = useParams<{ id?: string }>();
+  const [searchParams] = useSearchParams();
 
   const [tab, setTab] = useState<'appeal' | 'support' | 'rules' | 'lookup'>(
     initialView === 'appeal'
@@ -31,9 +36,14 @@ export function PublicPortalPage({
         : 'appeal',
   );
 
-  // Appeal state
-  const [punishmentId, setPunishmentId] = useState('');
+  // Appeal state + live punishment auto-lookup
+  const [punishmentId, setPunishmentId] = useState(
+    searchParams.get('id') || searchParams.get('punishmentId') || '',
+  );
+  const [appealInfo, setAppealInfo] = useState<any | null>(null);
+  const [appealInfoLoading, setAppealInfoLoading] = useState(false);
   const [playerName, setPlayerName] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
   const [appealReason, setAppealReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdTicketId, setCreatedTicketId] = useState<string | null>(null);
@@ -43,15 +53,25 @@ export function PublicPortalPage({
   const [supportSubject, setSupportSubject] = useState('');
   const [supportBody, setSupportBody] = useState('');
 
-  // Public Ticket Lookup
+  // Public Ticket Lookup + Email OTP verification
   const [lookupId, setLookupId] = useState(params.id || '');
   const [publicTicket, setPublicTicket] = useState<any | null>(null);
   const [replyText, setReplyText] = useState('');
+  const [needsOtp, setNeedsOtp] = useState(false);
+  const [emailHint, setEmailHint] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpToken, setOtpToken] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
 
-  // Knowledgebase / Rules
+  // Knowledgebase / Rules + Homepage Quick Cards
   const [categories, setCategories] = useState<any[]>([]);
+  const [homepageCards, setHomepageCards] = useState<any[]>([]);
 
   useEffect(() => {
+    apiFetch<any>('/v1/public/homepage-cards')
+      .then((r) => setHomepageCards(Array.isArray(r?.cards) ? r.cards : []))
+      .catch(() => setHomepageCards([]));
+
     (async () => {
       try {
         const r = await apiFetch<any>('/v1/public/knowledgebase/categories');
@@ -80,15 +100,121 @@ export function PublicPortalPage({
     })();
   }, []);
 
+  // Debounced live Punishment ID auto-lookup on Appeal tab
+  useEffect(() => {
+    const clean = punishmentId.trim().replace(/^#/, '');
+    if (tab !== 'appeal' || clean.length < 4) {
+      setAppealInfo(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setAppealInfoLoading(true);
+      try {
+        const info = await apiFetch<any>(
+          `/v1/public/punishment/${encodeURIComponent(clean)}/appeal-info`,
+        );
+        if (!cancelled) setAppealInfo(info);
+      } catch (err: any) {
+        if (!cancelled) {
+          if (err instanceof ApiError && err.status === 400) {
+            setAppealInfo({
+              id: clean,
+              type: 'Pending Activation',
+              active: true,
+              pendingStart: true,
+              notice: err.message,
+            });
+          } else {
+            setAppealInfo(null);
+          }
+        }
+      } finally {
+        if (!cancelled) setAppealInfoLoading(false);
+      }
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [punishmentId, tab]);
+
+  const fetchPublicTicket = async (rawId: string, token = otpToken) => {
+    const cleanId = rawId.trim().replace(/^#/, '');
+    if (!cleanId) return;
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    try {
+      const t = await apiFetch<any>(
+        `/v1/public/tickets/${encodeURIComponent(cleanId)}${qs}`,
+      );
+      setPublicTicket(t);
+      setNeedsOtp(false);
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status === 403) {
+        setPublicTicket(null);
+        setNeedsOtp(true);
+      } else {
+        toast({
+          title: 'Ticket not found',
+          description: err?.message,
+          tone: 'error',
+        });
+      }
+    }
+  };
+
   useEffect(() => {
     if (params.id) {
       setTab('lookup');
       setLookupId(params.id);
-      apiFetch<any>(`/v1/public/tickets/${encodeURIComponent(params.id)}`)
-        .then(setPublicTicket)
-        .catch(() => {});
+      fetchPublicTicket(params.id);
     }
   }, [params.id]);
+
+  const handleRequestOtp = async () => {
+    const cleanId = lookupId.trim().replace(/^#/, '');
+    if (!cleanId) return;
+    setOtpBusy(true);
+    try {
+      const res = await apiFetch<any>(
+        `/v1/public/tickets/${encodeURIComponent(cleanId)}/request-verification`,
+        { method: 'POST' },
+      );
+      setEmailHint(res?.emailHint || 'your ticket email');
+      toast({
+        title: 'Verification code sent',
+        description: res?.emailHint ? `Sent to ${res.emailHint}` : undefined,
+      });
+    } catch (err: any) {
+      toast({ title: 'Could not send code', description: err?.message, tone: 'error' });
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = lookupId.trim().replace(/^#/, '');
+    if (!cleanId || !otpCode.trim()) return;
+    setOtpBusy(true);
+    try {
+      const res = await apiFetch<any>(
+        `/v1/public/tickets/${encodeURIComponent(cleanId)}/verify`,
+        {
+          method: 'POST',
+          body: { code: otpCode.trim() },
+        },
+      );
+      const token = res?.token || '';
+      setOtpToken(token);
+      await fetchPublicTicket(cleanId, token);
+      toast({ title: 'Ticket verified & unlocked', tone: 'success' });
+    } catch (err: any) {
+      toast({ title: 'Verification failed', description: err?.message, tone: 'error' });
+    } finally {
+      setOtpBusy(false);
+    }
+  };
 
   const handleCreatePublicTicket = async (
     e: React.FormEvent,
@@ -106,9 +232,11 @@ export function PublicPortalPage({
           subject,
           description,
           creatorName: playerName.trim() || 'Player',
+          creatorEmail: contactEmail.trim() || undefined,
           formData: {
             minecraftUsername: playerName.trim(),
-            punishmentId: punishmentId.trim(),
+            punishmentId: punishmentId.trim().replace(/^#/, ''),
+            email: contactEmail.trim() || undefined,
             details: description,
           },
         },
@@ -125,22 +253,15 @@ export function PublicPortalPage({
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!lookupId.trim()) return;
-    try {
-      const t = await apiFetch<any>(
-        `/v1/public/tickets/${encodeURIComponent(lookupId.trim().replace(/^#/, ''))}`,
-      );
-      setPublicTicket(t);
-    } catch (err: any) {
-      toast({ title: 'Ticket not found', description: err?.message, tone: 'error' });
-    }
+    await fetchPublicTicket(lookupId);
   };
 
   const handlePublicReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!publicTicket?.id || !replyText.trim()) return;
+    const qs = otpToken ? `?token=${encodeURIComponent(otpToken)}` : '';
     try {
-      await apiFetch(`/v1/public/tickets/${publicTicket.id}/replies`, {
+      await apiFetch(`/v1/public/tickets/${publicTicket.id}/replies${qs}`, {
         method: 'POST',
         body: {
           name: publicTicket.creatorName || playerName || 'Player',
@@ -148,8 +269,7 @@ export function PublicPortalPage({
         },
       });
       setReplyText('');
-      const refreshed = await apiFetch<any>(`/v1/public/tickets/${publicTicket.id}`);
-      setPublicTicket(refreshed);
+      await fetchPublicTicket(publicTicket.id, otpToken);
       toast({ title: 'Reply posted' });
     } catch (err: any) {
       toast({ title: 'Could not reply', description: err?.message, tone: 'error' });
@@ -186,6 +306,38 @@ export function PublicPortalPage({
             {user?.authenticated ? 'Back to Workstation' : 'Staff Sign In'}
           </PillButton>
         </div>
+
+        {/* Configured Portal Homepage Quick Cards */}
+        {homepageCards.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {homepageCards.map((c: any) => (
+              <GlassPanel key={c.id} className="p-4 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                    <h3 className="text-xs font-bold text-white">{c.title}</h3>
+                  </div>
+                  {c.description && (
+                    <p className="mt-1 text-xs text-[#a1a8b8] leading-relaxed">
+                      {c.description}
+                    </p>
+                  )}
+                </div>
+                {c.actionUrl && (
+                  <a
+                    href={c.actionUrl}
+                    target={c.actionUrl.startsWith('http') ? '_blank' : undefined}
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-300 hover:text-white"
+                  >
+                    <span>{c.actionButtonText || 'Open'}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </GlassPanel>
+            ))}
+          </div>
+        )}
 
         {/* Navigation Pills */}
         <div className="flex flex-wrap items-center gap-2">
@@ -231,6 +383,7 @@ export function PublicPortalPage({
                 onClick={() => {
                   setLookupId(createdTicketId);
                   setTab('lookup');
+                  fetchPublicTicket(createdTicketId);
                 }}
               >
                 Track Status
@@ -255,7 +408,7 @@ export function PublicPortalPage({
               <h2 className="text-base font-semibold text-white">
                 Submit a Ban or Mute Appeal
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-xs text-[#a1a8b8] mb-1">
                     Minecraft Username
@@ -271,7 +424,7 @@ export function PublicPortalPage({
                 </div>
                 <div>
                   <label className="block text-xs text-[#a1a8b8] mb-1">
-                    Punishment ID (shown on disconnect screen)
+                    Punishment ID (from disconnect screen)
                   </label>
                   <input
                     type="text"
@@ -281,7 +434,55 @@ export function PublicPortalPage({
                     className="w-full rounded-xl glass-input px-3.5 py-2.5 font-mono text-xs"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                    Contact Email (optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={contactEmail}
+                    onChange={(e) => setContactEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                  />
+                </div>
               </div>
+
+              {/* Live Punishment Verification Banner */}
+              {appealInfoLoading ? (
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 py-2.5 text-xs text-[#a1a8b8]">
+                  Looking up sanction #{punishmentId.trim()}…
+                </div>
+              ) : appealInfo ? (
+                <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/10 p-3.5 space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <span className="font-semibold text-white">
+                        Verified Sanction #{appealInfo.id} · {appealInfo.type}
+                      </span>
+                    </div>
+                    <StatusPill tone={appealInfo.active ? 'crimson' : 'emerald'}>
+                      {appealInfo.active
+                        ? appealInfo.expires
+                          ? `Active · ${formatCountdown(appealInfo.expires)}`
+                          : 'Active · Permanent'
+                        : 'Inactive / Expired'}
+                    </StatusPill>
+                  </div>
+                  <div className="font-mono text-[11px] text-[#a1a8b8]">
+                    {appealInfo.pendingStart
+                      ? appealInfo.notice
+                      : `Issued: ${formatTimestamp(appealInfo.issued)}`}
+                    {appealInfo.appealable === false && (
+                      <span className="ml-2 text-red-300">
+                        (Marked non-appealable by administration)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
               <div>
                 <label className="block text-xs text-[#a1a8b8] mb-1">
                   Why should this sanction be appealed or reduced?
@@ -318,7 +519,7 @@ export function PublicPortalPage({
               <h2 className="text-base font-semibold text-white">
                 Open a Support Ticket
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-xs text-[#a1a8b8] mb-1">
                     Ticket Type
@@ -343,6 +544,18 @@ export function PublicPortalPage({
                     value={playerName}
                     onChange={(e) => setPlayerName(e.target.value)}
                     placeholder="Your in-game name"
+                    className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#a1a8b8] mb-1">
+                    Contact Email (optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={contactEmail}
+                    onChange={(e) => setContactEmail(e.target.value)}
+                    placeholder="you@example.com"
                     className="w-full rounded-xl glass-input px-3.5 py-2.5 text-xs"
                   />
                 </div>
@@ -395,6 +608,49 @@ export function PublicPortalPage({
                 Check Status
               </PillButton>
             </form>
+
+            {needsOtp && (
+              <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-amber-200">
+                    <KeyRound className="h-4 w-4 text-amber-300" />
+                    <span>Email Verification Required for #{lookupId.trim().replace(/^#/, '')}</span>
+                  </div>
+                  <PillButton
+                    variant="amber"
+                    size="xs"
+                    loading={otpBusy}
+                    onClick={handleRequestOtp}
+                  >
+                    Send 6-Digit Code
+                  </PillButton>
+                </div>
+                {emailHint && (
+                  <p className="text-amber-100/80">
+                    Enter the 6-digit verification code sent to <strong>{emailHint}</strong>.
+                  </p>
+                )}
+                <form onSubmit={handleVerifyOtp} className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    placeholder="6-digit code…"
+                    className="w-40 rounded-xl glass-input px-3 py-2 font-mono text-xs tracking-widest"
+                  />
+                  <PillButton
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={otpBusy}
+                    disabled={otpCode.trim().length < 4}
+                  >
+                    Verify & Unlock
+                  </PillButton>
+                </form>
+              </div>
+            )}
 
             {publicTicket && (
               <div className="space-y-3 pt-2 border-t border-white/[0.08]">
@@ -456,7 +712,7 @@ export function PublicPortalPage({
           <div className="space-y-4">
             {categories.length === 0 ? (
               <GlassPanel className="p-8 text-center text-xs text-[#6c7486]">
-                No public knowledgebase articles published yet. Staff can publish rules in Settings → Knowledgebase.
+                No public knowledgebase articles published yet. Staff can publish rules in Settings → Rules & Migration.
               </GlassPanel>
             ) : (
               categories.map((cat: any) => (

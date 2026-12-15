@@ -679,3 +679,68 @@ func (h *Handler) panelGetPunishmentsLedger(w http.ResponseWriter, r *http.Reque
 		"summary": counts,
 	})
 }
+
+func (h *Handler) panelBulkModifyPunishments(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	email := httpx.GetSessionEmail(r)
+	var req struct {
+		Items []struct {
+			PlayerUUID   string `json:"playerUuid"`
+			PunishmentID string `json:"punishmentId"`
+		} `json:"items"`
+		Action     string `json:"action"` // "pardon" or "duration"
+		DurationMs int64  `json:"durationMs"`
+		Reason     string `json:"reason"`
+		IssuerName string `json:"issuerName"`
+		IssuerID   string `json:"issuerId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) == 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "items and action are required")
+		return
+	}
+
+	issuerName := strings.TrimSpace(req.IssuerName)
+	if issuerName == "" {
+		issuerName = email
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "Bulk updated via Modl Workstation"
+	}
+
+	modType := ModManualPardon
+	var effDur *int64
+	if strings.EqualFold(req.Action, "duration") {
+		if req.DurationMs <= 0 {
+			httpx.WriteError(w, r, http.StatusBadRequest, "durationMs must be positive")
+			return
+		}
+		modType = ModManualDurationChange
+		d := req.DurationMs
+		effDur = &d
+	}
+
+	updated := 0
+	for _, it := range req.Items {
+		norm, ok := NormalizeUUID(it.PlayerUUID)
+		pid := strings.TrimSpace(it.PunishmentID)
+		if !ok || pid == "" {
+			continue
+		}
+		_, code, _ := h.svc.AddModification(r.Context(), srv, norm, pid, AddModificationInput{
+			Type:              modType,
+			IssuerName:        issuerName,
+			IssuerID:          req.IssuerID,
+			EffectiveDuration: effDur,
+			Reason:            reason,
+		})
+		if code == 200 {
+			updated++
+		}
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"updated": updated,
+	})
+}

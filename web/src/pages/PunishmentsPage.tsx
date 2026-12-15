@@ -1,14 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  CheckSquare,
   Clock,
-  ExternalLink,
+  Download,
   Eye,
   Gavel,
   RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useWorkstation } from '../lib/context';
@@ -18,6 +20,7 @@ import {
   shortUuid,
 } from '../lib/format';
 import type { LedgerPunishmentItem } from '../lib/types';
+import { EvidenceGallery } from '../components/ui/EvidenceUploader';
 import { PillButton } from '../components/ui/PillButton';
 import {
   EmptyState,
@@ -46,7 +49,12 @@ export function PunishmentsPage() {
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState(Date.now());
 
-  // Detail / Revoke / Modify modal
+  // Multi-select bulk operations state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkMode, setBulkMode] = useState<'pardon' | 'duration' | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Single Detail / Revoke / Modify modal
   const [modalState, setModalState] = useState<{
     item: LedgerPunishmentItem;
     mode: 'view' | 'pardon' | 'duration';
@@ -79,9 +87,18 @@ export function PunishmentsPage() {
         summary: Record<string, number>;
       }>(`/v1/panel/punishments/ledger?${qs.toString()}`);
 
-      setItems(Array.isArray(res?.items) ? res.items : []);
+      const nextItems = Array.isArray(res?.items) ? res.items : [];
+      setItems(nextItems);
       setTotal(Number(res?.total || 0));
       setSummary(res?.summary || {});
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const keep = new Set<string>();
+        for (const it of nextItems) {
+          if (prev.has(it.id)) keep.add(it.id);
+        }
+        return keep;
+      });
     } catch (err: any) {
       toast({
         title: 'Could not load punishments ledger',
@@ -97,6 +114,145 @@ export function PunishmentsPage() {
     const t = window.setTimeout(() => loadLedger(), 90);
     return () => window.clearTimeout(t);
   }, [loadLedger, realtimeTick]);
+
+  const selectedItems = useMemo(
+    () => items.filter((it) => selectedIds.has(it.id)),
+    [items, selectedIds],
+  );
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllOnPage = () => {
+    if (items.length === 0) return;
+    if (selectedIds.size === items.length) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(items.map((it) => it.id)));
+    }
+  };
+
+  const handleExportCsv = () => {
+    const source = selectedItems.length > 0 ? selectedItems : items;
+    if (source.length === 0) {
+      toast({ title: 'No punishments to export', tone: 'error' });
+      return;
+    }
+    const escapeCsv = (val: unknown) => {
+      const str = String(val ?? '');
+      if (/[",\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+    const headers = [
+      'PunishmentID',
+      'Type',
+      'Category',
+      'Enforcement',
+      'PlayerUsername',
+      'PlayerUUID',
+      'Status',
+      'Duration',
+      'Severity',
+      'Points',
+      'Reason',
+      'IssuedBy',
+      'IssuedAtISO',
+      'ExpiresAtISO',
+      'PardonedBy',
+    ];
+    const rows = source.map((p) => [
+      p.id,
+      p.typeName,
+      p.category,
+      p.enforcementCategory,
+      p.playerUsername,
+      p.playerUuid,
+      p.lifecycleStatus,
+      p.durationFormatted,
+      p.severity || 'regular',
+      p.points,
+      p.reason,
+      p.issuerName,
+      p.issuedAt ? new Date(Number(p.issuedAt)).toISOString() : '',
+      p.expiresAt ? new Date(Number(p.expiresAt)).toISOString() : '',
+      p.pardonedBy || '',
+    ]);
+    const csv = [
+      headers.join(','),
+      ...rows.map((r) => r.map(escapeCsv).join(',')),
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `orbitalsmp-punishments-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast({
+      title: `Exported ${source.length} punishment(s) to CSV`,
+      tone: 'success',
+    });
+  };
+
+  const handleBulkSubmit = async () => {
+    if (!bulkMode || selectedItems.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const mult =
+        durUnit === 'minutes'
+          ? 60_000
+          : durUnit === 'hours'
+            ? 3_600_000
+            : 86_400_000;
+      const durationMs = Math.max(1, Number(durVal || 1)) * mult;
+
+      const res = await apiFetch<{ updated?: number }>(
+        '/v1/panel/punishments/ledger/bulk',
+        {
+          method: 'POST',
+          body: {
+            action: bulkMode,
+            durationMs: bulkMode === 'duration' ? durationMs : undefined,
+            reason:
+              modReason.trim() ||
+              (bulkMode === 'pardon'
+                ? 'Bulk revoked via Punishments Ledger'
+                : 'Bulk duration update via Punishments Ledger'),
+            issuerName: user?.minecraftUsername || user?.username || user?.email,
+            issuerId: user?.id,
+            items: selectedItems.map((it) => ({
+              playerUuid: it.playerUuid,
+              punishmentId: it.id,
+            })),
+          },
+        },
+      );
+      toast({
+        title:
+          bulkMode === 'pardon'
+            ? `Bulk revoked ${res?.updated ?? selectedItems.length} punishment(s)`
+            : `Updated duration on ${res?.updated ?? selectedItems.length} punishment(s)`,
+        tone: 'success',
+      });
+      setBulkMode(null);
+      setModReason('');
+      setSelectedIds(new Set());
+      await loadLedger();
+      await refreshLiveKpis();
+    } catch (err: any) {
+      toast({ title: 'Bulk action failed', description: err?.message, tone: 'error' });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const handleApplyModification = async () => {
     if (!modalState) return;
@@ -152,7 +308,7 @@ export function PunishmentsPage() {
   };
 
   return (
-    <div className="space-y-4 animate-panel-in">
+    <div className="space-y-4 animate-panel-in pb-16">
       {/* Filter & Summary Bar */}
       <GlassPanel className="p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -199,6 +355,17 @@ export function PunishmentsPage() {
               <option value="Social">Social</option>
               <option value="Gameplay">Gameplay</option>
             </select>
+
+            <PillButton
+              variant="ghost"
+              size="sm"
+              onClick={handleExportCsv}
+              icon={<Download className="h-3.5 w-3.5" />}
+            >
+              {selectedItems.length > 0
+                ? `Export CSV (${selectedItems.length})`
+                : 'Export CSV'}
+            </PillButton>
 
             <PillButton
               variant="ghost"
@@ -255,7 +422,16 @@ export function PunishmentsPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-[#6c7486]">
-                  <th className="py-3 pl-5 pr-3">ID & Sanction</th>
+                  <th className="py-3 pl-5 pr-2 w-10">
+                    <input
+                      type="checkbox"
+                      checked={items.length > 0 && selectedIds.size === items.length}
+                      onChange={toggleSelectAllOnPage}
+                      aria-label="Select all punishments on page"
+                      className="rounded accent-indigo-500 cursor-pointer"
+                    />
+                  </th>
+                  <th className="py-3 px-3">ID & Sanction</th>
                   <th className="py-3 px-3">Player</th>
                   <th className="py-3 px-3">Status & Countdown</th>
                   <th className="py-3 px-3 hidden lg:table-cell">Reason</th>
@@ -267,12 +443,25 @@ export function PunishmentsPage() {
                 {items.map((p) => {
                   const isActive =
                     p.lifecycleStatus === 'active' || p.lifecycleStatus === 'unstarted';
+                  const checked = selectedIds.has(p.id);
                   return (
                     <tr
                       key={p.id}
-                      className="hover:bg-white/[0.03] transition-colors"
+                      className={`transition-colors ${
+                        checked ? 'bg-indigo-500/[0.08]' : 'hover:bg-white/[0.03]'
+                      }`}
                     >
-                      <td className="py-3 pl-5 pr-3">
+                      <td className="py-3 pl-5 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelectOne(p.id)}
+                          aria-label={`Select punishment #${p.id}`}
+                          className="rounded accent-indigo-500 cursor-pointer"
+                        />
+                      </td>
+
+                      <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-white">
                             {p.typeName}
@@ -439,7 +628,132 @@ export function PunishmentsPage() {
         )}
       </GlassPanel>
 
-      {/* Evidence Preview / Revoke / Duration Modal */}
+      {/* Floating Liner-style Glass Bulk Action Bar */}
+      {selectedItems.length > 0 && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 glass-surface-elevated rounded-full border border-indigo-400/35 px-4 py-2.5 shadow-2xl flex flex-wrap items-center gap-2.5 animate-panel-in">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-white pr-1">
+            <CheckSquare className="h-3.5 w-3.5 text-indigo-400" />
+            <span className="font-mono font-bold text-indigo-300">
+              {selectedItems.length}
+            </span>
+            <span>selected</span>
+          </div>
+
+          <PillButton
+            variant="success"
+            size="xs"
+            icon={<RotateCcw className="h-3 w-3" />}
+            onClick={() => {
+              setModReason('');
+              setBulkMode('pardon');
+            }}
+          >
+            Bulk Revoke / Pardon
+          </PillButton>
+
+          <PillButton
+            variant="indigo"
+            size="xs"
+            icon={<Clock className="h-3 w-3" />}
+            onClick={() => {
+              setModReason('');
+              setBulkMode('duration');
+            }}
+          >
+            Bulk Set Duration
+          </PillButton>
+
+          <PillButton
+            variant="ghost"
+            size="xs"
+            icon={<Download className="h-3 w-3" />}
+            onClick={handleExportCsv}
+          >
+            Export CSV
+          </PillButton>
+
+          <button
+            type="button"
+            onClick={() => setSelectedIds(new Set())}
+            className="rounded-full p-1 text-[#a1a8b8] hover:bg-white/[0.08] hover:text-white cursor-pointer"
+            title="Clear selection"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Bulk Revoke / Bulk Duration Modal */}
+      <Modal
+        open={Boolean(bulkMode)}
+        onClose={() => setBulkMode(null)}
+        title={
+          bulkMode === 'pardon'
+            ? `Bulk Revoke ${selectedItems.length} Punishment(s)`
+            : `Bulk Update Duration (${selectedItems.length} Selected)`
+        }
+        subtitle="Changes sync immediately to connected Purpur / Velocity servers over realtime WebSockets."
+        footer={
+          <>
+            <PillButton variant="ghost" size="sm" onClick={() => setBulkMode(null)}>
+              Cancel
+            </PillButton>
+            <PillButton
+              variant={bulkMode === 'pardon' ? 'success' : 'primary'}
+              size="sm"
+              loading={bulkBusy}
+              onClick={handleBulkSubmit}
+            >
+              {bulkMode === 'pardon' ? 'Confirm Bulk Revoke' : 'Apply Duration'}
+            </PillButton>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {bulkMode === 'duration' && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[#a1a8b8] mb-1">
+                  New Effective Duration
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={durVal}
+                  onChange={(e) => setDurVal(Number(e.target.value))}
+                  className="w-full rounded-xl glass-input px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#a1a8b8] mb-1">Unit</label>
+                <select
+                  value={durUnit}
+                  onChange={(e) => setDurUnit(e.target.value as any)}
+                  className="w-full rounded-xl glass-input px-3 py-2 text-xs bg-[#12161f]"
+                >
+                  <option value="minutes">minutes</option>
+                  <option value="hours">hours</option>
+                  <option value="days">days</option>
+                </select>
+              </div>
+            </div>
+          )}
+          <div>
+            <label className="block text-xs text-[#a1a8b8] mb-1">
+              Audit Trail Reason
+            </label>
+            <textarea
+              rows={3}
+              value={modReason}
+              onChange={(e) => setModReason(e.target.value)}
+              placeholder="Reason recorded across all selected sanctions…"
+              className="w-full rounded-xl glass-input px-3 py-2 text-xs"
+            />
+          </div>
+        </div>
+      </Modal>
+
+      {/* Single Evidence Preview / Revoke / Duration Modal */}
       <Modal
         open={Boolean(modalState)}
         onClose={() => setModalState(null)}
@@ -527,27 +841,7 @@ export function PunishmentsPage() {
                 <div className="font-semibold text-white">
                   Evidence & Proof ({modalState.item.evidence.length})
                 </div>
-                {modalState.item.evidence.map((ev, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-black/25 px-3 py-2"
-                  >
-                    <span className="truncate text-[#d6dbe6]">
-                      {ev.text || ev.fileName || ev.url}
-                    </span>
-                    {ev.url && (
-                      <a
-                        href={ev.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-indigo-400 hover:underline shrink-0"
-                      >
-                        <span>View</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </div>
-                ))}
+                <EvidenceGallery items={modalState.item.evidence} />
               </div>
             )}
 

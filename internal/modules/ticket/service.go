@@ -760,6 +760,20 @@ func (s *Service) CreateTicket(ctx context.Context, srv *models.Server, req *mod
 	if err != nil {
 		return nil, err
 	}
+	if !forceUnfinished && cat.IsReport() && saved.AIAnalysis == nil && s.isAutoAIReviewEnabled(ctx, srv.ID) {
+		if !s.hasExternalAICredentials(ctx, srv.ID) {
+			if aiRes, aiErr := s.RunTicketAIAnalysis(ctx, srv.ID, saved.ID, false); aiErr == nil && aiRes != nil {
+				saved.AIAnalysis = aiRes
+			}
+		} else {
+			srvID, tktID := srv.ID, saved.ID
+			go func() {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				_, _ = s.RunTicketAIAnalysis(bgCtx, srvID, tktID, false)
+			}()
+		}
+	}
 	if !forceUnfinished {
 		s.InvalidateTickets(srv.ID, saved.ID)
 	}
@@ -1410,8 +1424,14 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 		s.InvalidateTickets(srv.ID, saved.ID)
 	}
 
-	if !forceUnfinished && (cat == CategoryChat || cat == CategoryPlayer) {
-		go s.analyzeChatReportAsync(srv.ID, saved.ID)
+	if !forceUnfinished && (cat == CategoryChat || cat == CategoryPlayer) && saved.AIAnalysis == nil && s.isAutoAIReviewEnabled(ctx, srv.ID) {
+		if !s.hasExternalAICredentials(ctx, srv.ID) {
+			if aiRes, aiErr := s.RunTicketAIAnalysis(ctx, srv.ID, saved.ID, false); aiErr == nil && aiRes != nil {
+				saved.AIAnalysis = aiRes
+			}
+		} else {
+			go s.analyzeChatReportAsync(srv.ID, saved.ID)
+		}
 	}
 	return saved, nil
 }

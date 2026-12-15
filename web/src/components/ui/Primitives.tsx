@@ -1,6 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
-import { isBedrockPlayer, mcAvatarUrl, mcBodyUrl } from '../../lib/format';
+import {
+  isBedrockPlayer,
+  mcAvatarUrl,
+  mcBodyUrl,
+  mcPixelAvatarDataUri,
+  resolveMcSkinTarget,
+} from '../../lib/format';
 
 export function GlassPanel({
   children,
@@ -128,32 +134,46 @@ export function McAvatar({
   online?: boolean;
   className?: string;
 }) {
-  const [failed, setFailed] = useState(false);
-  const key = uuid || username || 'MHF_Steve';
-  const src = failed
-    ? mcAvatarUrl('MHF_Steve', size * 2)
-    : body
-      ? mcBodyUrl(key, size * 2)
-      : mcAvatarUrl(key, Math.max(64, size * 2));
+  const [usePixelFallback, setUsePixelFallback] = useState(false);
+
+  const skinTarget = useMemo(
+    () => resolveMcSkinTarget(uuid, username),
+    [uuid, username],
+  );
+  const pixelFallbackUri = useMemo(
+    () => mcPixelAvatarDataUri(username || uuid || 'Steve', body),
+    [username, uuid, body],
+  );
 
   useEffect(() => {
-    setFailed(false);
-  }, [uuid, username]);
+    setUsePixelFallback(false);
+  }, [uuid, username, body]);
+
+  const src = usePixelFallback
+    ? pixelFallbackUri
+    : body
+      ? mcBodyUrl(skinTarget, Math.max(128, size * 2))
+      : mcAvatarUrl(skinTarget, Math.max(64, size * 2));
 
   const bedrock = isBedrockPlayer(username, uuid);
 
   return (
     <div
       className={`relative shrink-0 select-none ${className}`}
-      style={{ width: size, height: body ? Math.round(size * 2.1) : size }}
+      style={{ width: size, height: body ? Math.round(size * 2) : size }}
     >
       <img
         src={src}
         alt={username || 'Player'}
-        onError={() => setFailed(true)}
+        onError={() => {
+          if (!usePixelFallback) setUsePixelFallback(true);
+        }}
         loading="lazy"
+        style={{ imageRendering: 'pixelated' }}
         className={`h-full w-full ${
-          body ? 'object-contain drop-shadow-[0_10px_18px_rgba(0,0,0,0.65)]' : 'rounded-lg object-cover ring-1 ring-white/12 bg-white/[0.04]'
+          body
+            ? 'object-contain drop-shadow-[0_12px_20px_rgba(0,0,0,0.7)]'
+            : 'rounded-lg object-cover ring-1 ring-white/14 bg-[#141925]'
         }`}
       />
       {typeof online === 'boolean' && !body && (
@@ -215,7 +235,7 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-black/65 backdrop-blur-sm"
         onClick={onClose}
@@ -233,7 +253,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-[#6c7486] hover:bg-white/[0.07] hover:text-white transition-colors"
+            className="rounded-full p-1.5 text-[#6c7486] hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
             aria-label="Close"
           >
             <X className="h-4 w-4" />
