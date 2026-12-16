@@ -207,12 +207,12 @@ export function GlassSelect<T extends string = string>({
           {selectedOption?.dotColor && (
             <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${selectedOption.dotColor}`} />
           )}
-          <span className={`truncate ${selectedOption ? 'text-[#f4f5f7]' : 'text-[#636b7d]'}`}>
+          <span className={`truncate ${selectedOption ? 'text-[#f4f5f7]' : 'text-[#8993a8]'}`}>
             {selectedOption ? selectedOption.label : placeholder}
           </span>
         </span>
         <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-[#636b7d] transition-transform duration-150 ${
+          className={`h-3.5 w-3.5 shrink-0 text-[#8993a8] transition-transform duration-150 ${
             open ? 'rotate-180 text-[#f4f5f7]' : ''
           }`}
         />
@@ -269,7 +269,7 @@ export function GlassSelect<T extends string = string>({
                     <div className="min-w-0">
                       <div className="truncate font-medium">{opt.label}</div>
                       {opt.description && (
-                        <div className="truncate text-[10.5px] text-[#636b7d]">
+                        <div className="truncate text-[10.5px] text-[#8993a8]">
                           {opt.description}
                         </div>
                       )}
@@ -277,7 +277,7 @@ export function GlassSelect<T extends string = string>({
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {opt.badge && (
-                      <span className="font-mono text-[10.5px] text-[#636b7d] tabular-nums">
+                      <span className="font-mono text-[10.5px] text-[#8993a8] tabular-nums">
                         {opt.badge}
                       </span>
                     )}
@@ -422,7 +422,7 @@ export function SegmentedControl<T extends string = string>({
   return (
     <div
       role="tablist"
-      className={`inline-flex items-center gap-0.5 rounded-lg border border-white/[0.075] bg-white/[0.025] p-0.5 overflow-x-auto no-scrollbar ${className}`}
+      className={`inline-flex items-center gap-0.5 rounded-lg border border-white/[0.075] bg-white/[0.025] p-0.5 max-w-full overflow-x-auto no-scrollbar ${className}`}
     >
       {items.map((it) => {
         const active = it.value === value;
@@ -432,6 +432,15 @@ export function SegmentedControl<T extends string = string>({
             type="button"
             role="tab"
             aria-selected={active}
+            onKeyDown={event => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const pos = items.indexOf(it);
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length-1 :
+                (pos + (event.key === 'ArrowLeft' ? -1 : 1) + items.length) % items.length;
+              event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+              onChange(items[next].value);
+            }}
             onClick={() => onChange(it.value)}
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] font-medium transition-all duration-150 cursor-pointer select-none ${
               size === 'xs' ? 'h-6 px-2 text-[11px]' : 'h-7 px-2.5 text-xs'
@@ -452,7 +461,7 @@ export function SegmentedControl<T extends string = string>({
                     ? 'text-indigo-200'
                     : it.count === 0
                       ? 'text-[#4e5565]'
-                      : 'text-[#636b7d]'
+                      : 'text-[#8993a8]'
                 }`}
               >
                 {it.count}

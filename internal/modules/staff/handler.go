@@ -566,7 +566,7 @@ func (h *Handler) assignMinecraftPlayer(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) touchPermissionsTimestamp(ctx context.Context, serverID string) {
 	now := httpx.NowMs()
-	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET staff_permissions_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, serverID)
+	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET staff_permissions_updated_at = MAX(COALESCE(staff_permissions_updated_at,0)+1,?), updated_at = ? WHERE id = ?`, now, now, serverID)
 }
 
 func (h *Handler) getAvailablePlayers(w http.ResponseWriter, r *http.Request) {

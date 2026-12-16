@@ -73,6 +73,7 @@ function defaultMatrix(isBan: boolean): PunishmentDurations {
 export function PunishmentSettingsTab() {
   const { punishmentTypes, refreshPunishmentTypes, toast } = useWorkstation();
 
+  const [confirmType, setConfirmType] = useState<PunishmentType | 'reset' | null>(null);
   // Offender thresholds state
   const [thresholds, setThresholds] = useState({
     social: { medium: 10, habitual: 25, pointExpiryMonths: 6 },
@@ -105,8 +106,8 @@ export function PunishmentSettingsTab() {
             },
           });
         }
-        if (res?.meta?.version) {
-          setThreshVersion(Number(res.meta.version));
+        if (res?._meta?.version) {
+          setThreshVersion(Number(res._meta.version));
         }
       })
       .catch(() => {});
@@ -135,7 +136,7 @@ export function PunishmentSettingsTab() {
           settings: thresholds,
         },
       });
-      if (res?.meta?.version) setThreshVersion(Number(res.meta.version));
+      if (res?._meta?.version) setThreshVersion(Number(res._meta.version));
       toast({ title: 'Offender point thresholds saved' });
     } catch (err: any) {
       toast({ title: 'Save failed', description: err?.message, tone: 'error' });
@@ -253,7 +254,7 @@ export function PunishmentSettingsTab() {
   };
 
   const handleDeleteType = async (pt: PunishmentType) => {
-    if (pt.ordinal <= 5) return;
+    if (pt.ordinal < 18) return;
     try {
       await apiFetch(`/v1/panel/settings/punishment-types/${pt.ordinal}`, {
         method: 'DELETE',
@@ -318,8 +319,8 @@ export function PunishmentSettingsTab() {
               <h3 className="text-sm font-semibold text-white">
                 In-Game /punish Chest GUI Layout
               </h3>
-              <p className="text-xs text-[#636b7d]">
-                Live 9×6 inventory preview · Left 3×2 = Chat & Social, Right 3×2 = Game & Account. Click any active slot to configure its matrix.
+              <p className="text-xs text-[#8993a8]">
+                Minecraft · 9×6 slots. Select a type to edit its ladder. Slots #6–17 are fixed by the plugin.
               </p>
             </div>
           </div>
@@ -335,7 +336,7 @@ export function PunishmentSettingsTab() {
               variant="ghost"
               size="xs"
               icon={<RotateCcw className="h-3 w-3" />}
-              onClick={handleResetDefaults}
+              onClick={() => setConfirmType('reset')}
             >
               Reset Defaults
             </PillButton>
@@ -346,9 +347,9 @@ export function PunishmentSettingsTab() {
           <div className="mx-auto max-w-xl rounded-2xl border border-white/[0.08] bg-[#07090d] p-4">
             <div className="mb-2.5 flex items-center justify-between font-mono text-[11px] text-[#98a0b3]">
               <span>Punish › TargetPlayer</span>
-              <span className="text-[#636b7d]">54-Slot Inventory</span>
+              <span className="text-[#8993a8]">54-Slot Inventory</span>
             </div>
-            <div className="grid grid-cols-9 gap-1.5">
+            <div className="grid grid-cols-9 gap-0.5 sm:gap-1.5">
               {Array.from({ length: 54 }, (_, slot) => {
                 const pt = slotMap.get(slot);
                 const isSkull = slot === 13;
@@ -364,16 +365,16 @@ export function PunishmentSettingsTab() {
                       type="button"
                       onClick={() => handleOpenEdit(pt)}
                       title={`Slot ${slot} · #${pt.ordinal}: ${pt.name} (${pt.category})`}
-                      className={`aspect-square rounded-lg border p-1 flex flex-col items-center justify-center text-center transition-all hover:scale-[1.04] cursor-pointer ${
+                      className={`aspect-square min-w-0 overflow-hidden rounded-lg border p-0.5 sm:p-1 flex flex-col items-center justify-center text-center transition-all hover:scale-[1.04] cursor-pointer ${
                         isSocial
                           ? 'border-blue-400/40 bg-blue-500/16 text-blue-100 hover:border-blue-300/70'
                           : 'border-amber-400/40 bg-amber-500/16 text-amber-100 hover:border-amber-300/70'
                       }`}
                     >
-                      <span className="font-mono text-[8.5px] opacity-70 tabular-nums">
+                      <span className="font-mono text-[10px] lg:text-[8.5px] opacity-90 tabular-nums">
                         #{pt.ordinal}
                       </span>
-                      <span className="line-clamp-2 text-[9px] font-semibold leading-tight">
+                      <span className="hidden lg:line-clamp-2 text-[9px] font-semibold leading-tight">
                         {pt.name}
                       </span>
                     </button>
@@ -402,7 +403,7 @@ export function PunishmentSettingsTab() {
                         : isGameHeader
                           ? 'border-amber-400/25 bg-amber-500/10 text-amber-300 font-semibold'
                           : isDivider
-                            ? 'border-white/[0.08] bg-white/[0.04] text-[#636b7d]'
+                            ? 'border-white/[0.08] bg-white/[0.04] text-[#8993a8]'
                             : 'border-white/[0.03] bg-white/[0.012]'
                     }`}
                   >
@@ -473,7 +474,7 @@ export function PunishmentSettingsTab() {
                       </span>
                     </div>
                     {pt.staffDescription && (
-                      <p className="mt-0.5 truncate text-[11px] text-[#636b7d]">
+                      <p className="mt-0.5 truncate text-[11px] text-[#8993a8]">
                         {pt.staffDescription}
                       </p>
                     )}
@@ -482,18 +483,18 @@ export function PunishmentSettingsTab() {
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      disabled={idx === 0}
+                      hidden={pt.ordinal < 18} disabled={idx === 0 || col.list[idx-1]?.ordinal < 18}
                       onClick={() => handleMoveOrdinal(col.cat, col.list, idx, -1)}
-                      className="rounded p-1 text-[#636b7d] hover:bg-white/[0.06] hover:text-white disabled:opacity-30 cursor-pointer"
+                      className="rounded p-1 text-[#8993a8] hover:bg-white/[0.06] hover:text-white disabled:opacity-30 cursor-pointer"
                       title="Move slot up"
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
-                      disabled={idx === col.list.length - 1}
+                      hidden={pt.ordinal < 18} disabled={idx === col.list.length - 1}
                       onClick={() => handleMoveOrdinal(col.cat, col.list, idx, 1)}
-                      className="rounded p-1 text-[#636b7d] hover:bg-white/[0.06] hover:text-white disabled:opacity-30 cursor-pointer"
+                      className="rounded p-1 text-[#8993a8] hover:bg-white/[0.06] hover:text-white disabled:opacity-30 cursor-pointer"
                       title="Move slot down"
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
@@ -508,8 +509,8 @@ export function PunishmentSettingsTab() {
                     </PillButton>
                     <button
                       type="button"
-                      onClick={() => handleDeleteType(pt)}
-                      className="rounded p-1 text-[#636b7d] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
+                      hidden={pt.ordinal < 18} onClick={() => setConfirmType(pt)}
+                      className="rounded p-1 text-[#8993a8] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
                       title="Delete type"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -529,7 +530,7 @@ export function PunishmentSettingsTab() {
             <h3 className="text-xs font-semibold text-white">
               Core Administrative Sanctions
             </h3>
-            <p className="text-[11px] text-[#636b7d]">
+            <p className="text-[11px] text-[#8993a8]">
               Direct manual sanctions synced across panel and server commands
             </p>
           </div>
@@ -561,7 +562,7 @@ export function PunishmentSettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               Offender Escalation Point Thresholds
             </h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Controls automatic tier progression from 1st Offense → Medium → Habitual
             </p>
           </div>
@@ -647,6 +648,20 @@ export function PunishmentSettingsTab() {
       </GlassPanel>
 
       {/* 3x3 Escalation Matrix Modal */}
+      <Modal open={!!confirmType} onClose={() => setConfirmType(null)}
+        title={confirmType === 'reset' ? 'Restore the 18 built-in types?' : 'Delete ' + (confirmType?.name || 'type') + '?'}>
+        <p className="text-sm text-slate-300">{confirmType === 'reset'
+          ? 'This replaces changes to built-in durations, points and descriptions. Custom types and existing records stay intact.'
+          : 'This removes the rule from the panel. Rules used by existing punishments are protected.'}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <PillButton variant="ghost" onClick={() => setConfirmType(null)}>Cancel</PillButton>
+          <PillButton variant="danger" onClick={() => {
+            if (confirmType === 'reset') void handleResetDefaults();
+            else if (confirmType) void handleDeleteType(confirmType);
+            setConfirmType(null);
+          }}>{confirmType === 'reset' ? 'Restore defaults' : 'Delete type'}</PillButton>
+        </div>
+      </Modal>
       <Modal
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
@@ -680,7 +695,7 @@ export function PunishmentSettingsTab() {
                 <label className="block text-[#98a0b3] mb-1">Name</label>
                 <input
                   type="text"
-                  disabled={editing.ordinal <= 5 && !isCreating}
+                  disabled={editing.ordinal < 18 && !isCreating}
                   value={editing.name}
                   onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                   placeholder="e.g. Chat Abuse"
@@ -690,7 +705,7 @@ export function PunishmentSettingsTab() {
               <div>
                 <label className="block text-[#98a0b3] mb-1">Category</label>
                 <GlassSelect
-                  disabled={editing.ordinal <= 5 && !isCreating}
+                  disabled={editing.ordinal < 18 && !isCreating}
                   value={editing.category}
                   onChange={(val) => setEditing({ ...editing, category: val })}
                   options={
@@ -773,7 +788,7 @@ export function PunishmentSettingsTab() {
                         {sev} Severity
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[#636b7d]">Points:</span>
+                        <span className="text-[#8993a8]">Points:</span>
                         <input
                           type="number"
                           min={0}
@@ -807,7 +822,7 @@ export function PunishmentSettingsTab() {
                             key={tier}
                             className="rounded-lg bg-black/25 p-2.5 space-y-2"
                           >
-                            <div className="text-[10px] font-mono uppercase text-[#636b7d]">
+                            <div className="text-[10px] font-mono uppercase text-[#8993a8]">
                               {tier} Offense
                             </div>
                             <div className="grid grid-cols-[64px_1fr] gap-1.5">

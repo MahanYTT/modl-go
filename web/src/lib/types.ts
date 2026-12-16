@@ -288,6 +288,7 @@ export interface LedgerPunishmentItem {
 }
 
 export interface AIAnalysisResult {
+  context?: { sender: string; content: string; timestamp: number }[];
   analysis?: string;
   confidence?: number;
   analyzedAt?: number;

@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom';
+import { useOverlay, exitOverlay } from '../../lib/overlay';
 import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import {
@@ -95,7 +97,7 @@ export function RiskBadge({
   // 95% Achromatic Baseline: "Clean" renders quietly without neon pill clutter so flagged offenders pop instantly
   if (isClean) {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-[#636b7d]">
+      <span className="inline-flex items-center gap-1 text-[11px] text-[#8993a8]">
         <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/55" />
         <span>{category}: Clean</span>
       </span>
@@ -233,25 +235,19 @@ export function Modal({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  const dismiss = () => exitOverlay(layer.current, onClose);
+  const layer = useOverlay<HTMLDivElement>(open, dismiss);
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+  return createPortal(
+    <div ref={layer} tabIndex={-1} data-overlay="70" role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-black/68 backdrop-blur-[3px]"
-        onClick={onClose}
+        onClick={dismiss}
       />
       <div
-        className={`relative z-10 w-full ${maxWidth} glass-surface-elevated rounded-2xl overflow-hidden animate-panel-in flex flex-col max-h-[88vh]`}
+        className={`relative z-10 w-full ${maxWidth} glass-surface-elevated rounded-2xl overflow-hidden animate-panel-in flex flex-col max-h-[90dvh]`}
       >
         <div className="flex items-start justify-between gap-4 border-b border-white/[0.075] px-6 py-4">
           <div>
@@ -262,8 +258,8 @@ export function Modal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[#636b7d] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
+            onClick={dismiss}
+            className="rounded-lg p-1.5 text-[#8993a8] hover:bg-white/[0.06] hover:text-white transition-colors cursor-pointer"
             aria-label="Close"
           >
             <X className="h-4 w-4" />
@@ -271,12 +267,12 @@ export function Modal({
         </div>
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2.5 border-t border-white/[0.075] bg-white/[0.015] px-6 py-3.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-white/[0.075] bg-white/[0.015] px-6 py-3.5">
             {footer}
           </div>
         )}
       </div>
-    </div>
+    </div>, document.body
   );
 }
 
@@ -298,7 +294,7 @@ export function EmptyState({
       </div>
       <h4 className="text-[13px] font-medium text-[#f4f5f7]">{title}</h4>
       {description && (
-        <p className="mt-1 max-w-sm text-xs text-[#636b7d] leading-relaxed">
+        <p className="mt-1 max-w-sm text-xs text-[#8993a8] leading-relaxed">
           {description}
         </p>
       )}

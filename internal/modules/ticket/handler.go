@@ -309,6 +309,9 @@ func (h *Handler) updatePanelTicket(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	if (req.Status != nil || req.Locked != nil) && !h.allowClose(w, r) {
+		return
+	}
 	t, err := h.service.UpdateTicket(r.Context(), srv, id, &req, httpx.GetSessionEmail(r))
 	if err != nil {
 		writeServiceErr(w, r, err)

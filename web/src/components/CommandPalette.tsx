@@ -1,3 +1,4 @@
+import { useOverlay } from '../lib/overlay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -248,10 +249,7 @@ export function CommandPalette() {
   useEffect(() => {
     if (!paletteOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) =>
           combinedOptions.length > 0 ? (prev + 1) % combinedOptions.length : 0,
@@ -272,10 +270,14 @@ export function CommandPalette() {
     return () => window.removeEventListener('keydown', onKey);
   }, [paletteOpen, combinedOptions, selectedIndex]);
 
+  const layer = useOverlay<HTMLDivElement>(paletteOpen, close);
+  useEffect(() => {
+    if (paletteOpen) layer.current?.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'});
+  }, [paletteOpen, selectedIndex]);
   if (!paletteOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-start justify-center pt-[12vh] px-4">
+    <div ref={layer} tabIndex={-1} data-overlay="75" role="dialog" aria-label="Search Orbital Control" aria-modal="true" className="fixed inset-0 z-[75] flex items-start justify-center pt-[12vh] px-4">
       <div
         className="fixed inset-0 bg-black/68 backdrop-blur-[3px]"
         onClick={close}
@@ -290,7 +292,7 @@ export function CommandPalette() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search players, #ticket IDs, sanctions, or jump to view…"
-            className="flex-1 bg-transparent text-[13.5px] text-white placeholder-[#636b7d] focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[13.5px] text-white placeholder-[#636b7d] focus:outline-none"
           />
           {loading && (
             <span className="font-mono text-[10.5px] text-indigo-300">searching…</span>
@@ -301,7 +303,7 @@ export function CommandPalette() {
         {/* Contiguous Results List (zero unintended borders) */}
         <div className="max-h-[54vh] overflow-y-auto p-1.5 space-y-0.5">
           {combinedOptions.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[#636b7d]">
+            <div className="py-10 text-center text-xs text-[#8993a8]">
               No matching players, tickets, sanctions, or commands for &ldquo;{query}&rdquo;
             </div>
           ) : (
@@ -311,13 +313,13 @@ export function CommandPalette() {
               return (
                 <React.Fragment key={opt.id}>
                   {opt.group !== prevGroup && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[#636b7d]">
+                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[#8993a8]">
                       {opt.group}
                     </div>
                   )}
                   <button
                     type="button"
-                    onMouseEnter={() => setSelectedIndex(idx)}
+                    aria-selected={active} onMouseMove={() => setSelectedIndex(idx)}
                     onClick={opt.onSelect}
                     className={`w-full flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-100 cursor-pointer ${
                       active
@@ -331,7 +333,7 @@ export function CommandPalette() {
                         <div className="truncate text-[13px] font-medium text-[#f4f5f7]">
                           {opt.title}
                         </div>
-                        <div className="truncate text-[11.5px] text-[#636b7d]">
+                        <div className="truncate text-[11.5px] text-[#8993a8]">
                           {opt.subtitle}
                         </div>
                       </div>
@@ -360,7 +362,7 @@ export function CommandPalette() {
         </div>
 
         {/* Footer Hints */}
-        <div className="flex items-center justify-between border-t border-white/[0.07] bg-white/[0.015] px-4 py-2 text-[11px] text-[#636b7d]">
+        <div className="flex items-center justify-between border-t border-white/[0.07] bg-white/[0.015] px-4 py-2 text-[11px] text-[#8993a8]">
           <div className="flex items-center gap-3">
             <span className="flex items-center gap-1">
               <Kbd>↑</Kbd>

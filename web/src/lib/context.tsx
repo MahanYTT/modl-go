@@ -4,16 +4,12 @@ import React, {
   useContext,
   useEffect,
   useMemo,
-  useRef,
+
   useState,
 } from 'react';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
-import { apiFetch, getServerDomain } from './api';
-import {
-  buildClientHelloEnvelope,
-  buildHeartbeatEnvelope,
-  decodeRealtimeEnvelope,
-} from './realtime';
+import { apiFetch } from './api';
+import { checkPresence, usePresence, type Presence } from './usePresence';
 import type {
   AuthUser,
   CommandCenterResponse,
@@ -43,6 +39,8 @@ interface InspectorState {
   attachTicketId?: string;
   preselectOrdinal?: number;
   prefillReason?: string;
+  evidence?: string;
+  severity?: string;
 }
 
 interface WorkstationContextValue {
@@ -51,6 +49,7 @@ interface WorkstationContextValue {
   publicSettings: PublicSettings | null;
   punishmentTypes: PunishmentType[];
   liveKpis: CommandCenterResponse['kpis'] | null;
+  presence: Presence | null;
   wsConnected: boolean;
   realtimeTick: number;
   paletteOpen: boolean;
@@ -59,7 +58,7 @@ interface WorkstationContextValue {
   openInspector: (
     uuid: string,
     tab?: InspectorTab,
-    opts?: { attachTicketId?: string; preselectOrdinal?: number; prefillReason?: string },
+    opts?: { attachTicketId?: string; preselectOrdinal?: number; prefillReason?: string; evidence?: string; severity?: string },
   ) => void;
   closeInspector: () => void;
   hasPermission: (perm: string) => boolean;
@@ -78,8 +77,6 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
   const [publicSettings, setPublicSettings] = useState<PublicSettings | null>(null);
   const [punishmentTypes, setPunishmentTypes] = useState<PunishmentType[]>([]);
   const [liveKpis, setLiveKpis] = useState<CommandCenterResponse['kpis'] | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [realtimeTick, setRealtimeTick] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspector, setInspector] = useState<InspectorState>({
     uuid: null,
@@ -148,6 +145,7 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
   const refreshAuth = useCallback(async () => {
     await refreshPublicSettings();
     try {
+      if (!(await checkPresence()).authenticated) { setUser(null); return; }
       const me = await apiFetch<any>('/v1/panel/auth/me');
       if (!me?.email) {
         setUser(null);
@@ -206,10 +204,6 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
     if (!user?.authenticated) return;
     refreshPunishmentTypes();
     refreshLiveKpis();
-    const interval = window.setInterval(() => {
-      refreshLiveKpis();
-    }, 20000);
-    return () => window.clearInterval(interval);
   }, [user?.authenticated, refreshPunishmentTypes, refreshLiveKpis]);
 
   // Global Cmd+K / Ctrl+K shortcut
@@ -226,88 +220,9 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user?.authenticated]);
 
-  // Native binary Protobuf WebSocket connection (/v1/realtime/ws)
-  const seqRef = useRef(1);
-  useEffect(() => {
-    if (!user?.authenticated) {
-      setWsConnected(false);
-      return;
-    }
-
-    let ws: WebSocket | null = null;
-    let hbTimer: number | null = null;
-    let reconnectTimer: number | null = null;
-    let disposed = false;
-
-    const connect = () => {
-      if (disposed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/v1/realtime/ws`;
-      try {
-        ws = new WebSocket(url);
-        ws.binaryType = 'arraybuffer';
-      } catch {
-        reconnectTimer = window.setTimeout(connect, 4000);
-        return;
-      }
-
-      ws.onopen = () => {
-        if (!ws || disposed) return;
-        ws.send(buildClientHelloEnvelope(getServerDomain()));
-        hbTimer = window.setInterval(() => {
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(buildHeartbeatEnvelope(seqRef.current++));
-          }
-        }, 25000);
-      };
-
-      ws.onmessage = (ev) => {
-        if (!(ev.data instanceof ArrayBuffer)) return;
-        const decoded = decodeRealtimeEnvelope(ev.data);
-        if (decoded.type === 'server_hello' || decoded.type === 'heartbeat') {
-          setWsConnected(true);
-        } else if (
-          decoded.type === 'panel_invalidated' ||
-          decoded.type === 'ticket_changed'
-        ) {
-          setWsConnected(true);
-          setRealtimeTick((t) => t + 1);
-          refreshLiveKpis();
-          if (decoded.resource === 7) {
-            // PANEL_RESOURCE_PUNISHMENT_TYPES
-            refreshPunishmentTypes();
-          }
-        }
-      };
-
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (hbTimer) window.clearInterval(hbTimer);
-        if (!disposed) {
-          reconnectTimer = window.setTimeout(connect, 3500);
-        }
-      };
-
-      ws.onerror = () => {
-        setWsConnected(false);
-      };
-    };
-
-    connect();
-
-    return () => {
-      disposed = true;
-      if (hbTimer) window.clearInterval(hbTimer);
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      if (ws) {
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, [user?.authenticated, refreshLiveKpis, refreshPunishmentTypes]);
+  const { presence, wsConnected, realtimeTick } = usePresence(
+    !!user?.authenticated, refreshPunishmentTypes, refreshAuth, refreshLiveKpis,
+  );
 
   const hasPermission = useCallback(
     (perm: string) => {
@@ -323,7 +238,7 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
     (
       uuid: string,
       tab: InspectorTab = 'overview',
-      opts?: { attachTicketId?: string; preselectOrdinal?: number; prefillReason?: string },
+      opts?: { attachTicketId?: string; preselectOrdinal?: number; prefillReason?: string; evidence?: string; severity?: string },
     ) => {
       if (!uuid) return;
       setInspector({
@@ -332,6 +247,7 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
         attachTicketId: opts?.attachTicketId,
         preselectOrdinal: opts?.preselectOrdinal,
         prefillReason: opts?.prefillReason,
+        evidence: opts?.evidence, severity: opts?.severity,
       });
     },
     [],
@@ -358,6 +274,7 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
       publicSettings,
       punishmentTypes,
       liveKpis,
+      presence,
       wsConnected,
       realtimeTick,
       paletteOpen,
@@ -378,6 +295,7 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
       publicSettings,
       punishmentTypes,
       liveKpis,
+      presence,
       wsConnected,
       realtimeTick,
       paletteOpen,
@@ -397,11 +315,11 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
     <WorkstationContext.Provider value={value}>
       {children}
       {/* Floating Glass Toasts */}
-      <div className="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 pointer-events-none max-w-sm w-full px-4 sm:px-0">
+      <div aria-live="polite" className="fixed top-4 right-0 sm:top-auto sm:bottom-4 sm:left-4 z-[100] flex flex-col gap-2 pointer-events-none max-w-sm w-full px-4 sm:px-0">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className="pointer-events-auto glass-surface-elevated rounded-2xl px-4 py-3 flex items-start gap-3 animate-panel-in"
+            className="glass-surface-elevated rounded-2xl px-4 py-3 flex items-start gap-3 animate-panel-in"
           >
             {t.tone === 'error' ? (
               <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
@@ -420,8 +338,9 @@ export function WorkstationProvider({ children }: { children: React.ReactNode })
             </div>
             <button
               type="button"
+              aria-label="Dismiss notification"
               onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-              className="text-[#6c7486] hover:text-white transition-colors"
+              className="pointer-events-auto text-[#8993a8] hover:text-white transition-colors"
             >
               <X className="h-3.5 w-3.5" />
             </button>

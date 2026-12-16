@@ -25,7 +25,7 @@ import {
 } from '../components/ui/Primitives';
 
 export function DashboardPage() {
-  const { user, openInspector, realtimeTick } = useWorkstation();
+  const { user, openInspector, realtimeTick, presence } = useWorkstation();
   const navigate = useNavigate();
 
   const [period, setPeriod] = useState<'24h' | '7d' | '30d'>('7d');
@@ -89,17 +89,13 @@ export function DashboardPage() {
 
   const staffRosterDisplay = useMemo(() => {
     const list = Array.isArray(data?.staffLeaderboard) ? [...data.staffLeaderboard] : [];
-    if (list.length === 0 && user) {
-      list.push({
-        name: user.minecraftUsername || user.username || 'Admin',
-        punishments: 0,
-        resolvedTickets: 0,
-        totalActions: 0,
-      });
-    }
     return list.slice(0, 5);
   }, [data?.staffLeaderboard, user]);
 
+  const fresh = !!presence?.lastSync && presence.now - presence.lastSync <= 180000;
+  if (loading && !data) return <div aria-label="Loading overview" className="space-y-4">
+    {[110, 82, 272, 200].map(height => <div key={height} style={{height}} className="skeleton rounded-2xl" />)}
+  </div>;
   const openReportsCount =
     (kpis?.openChatReports ?? 0) + (kpis?.openGameReports ?? 0);
   const activeSanctionsCount =
@@ -115,13 +111,13 @@ export function DashboardPage() {
           className="hairline-cell p-4 text-left hover:bg-white/[0.025] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-[#98a0b3]">
-            <span>Online Players</span>
+            <span>{fresh ? 'Online players' : 'Awaiting player sync'}</span>
             <Users className="h-3.5 w-3.5 text-emerald-400/85" />
           </div>
           <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
-            {kpis?.onlinePlayers ?? 0}
+            {fresh ? presence.online : '—'}
           </div>
-          <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-[#636b7d]">
+          <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-[#8993a8]">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             <span>{kpis?.totalPlayers ?? 0} tracked profiles</span>
           </div>
@@ -139,7 +135,7 @@ export function DashboardPage() {
           <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {openReportsCount}
           </div>
-          <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-[#636b7d]">
+          <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-[#8993a8]">
             <span className="inline-flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
               {kpis?.openChatReports ?? 0} chat
@@ -164,7 +160,7 @@ export function DashboardPage() {
           <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {activeSanctionsCount}
           </div>
-          <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-[#636b7d]">
+          <div className="mt-2 flex items-center gap-2 font-mono text-[11px] text-[#8993a8]">
             <span className="inline-flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
               {kpis?.activeBans ?? 0} bans
@@ -189,7 +185,7 @@ export function DashboardPage() {
           <div className="mt-2 font-mono text-[26px] leading-none font-semibold text-[#f4f5f7] tabular-nums">
             {kpis?.aiFlagsToday ?? 0}
           </div>
-          <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-[#636b7d]">
+          <div className="mt-2 flex items-center gap-1.5 font-mono text-[11px] text-[#8993a8]">
             <Sparkles className="h-3 w-3 text-indigo-400" />
             <span>{kpis?.openAppeals ?? 0} open appeals</span>
           </div>
@@ -202,7 +198,7 @@ export function DashboardPage() {
           <div className="flex items-center gap-2">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#98a0b3]">
-              Online In-Game ({data?.onlinePlayers?.length ?? 0})
+              {fresh ? 'Online in game' : 'Last known players'} ({data?.onlinePlayers?.length ?? 0})
             </h2>
           </div>
           <button
@@ -216,7 +212,7 @@ export function DashboardPage() {
         </div>
 
         {!data?.onlinePlayers || data.onlinePlayers.length === 0 ? (
-          <div className="flex items-center justify-between py-1 text-xs text-[#636b7d]">
+          <div className="flex items-center justify-between py-1 text-xs text-[#8993a8]">
             <span>No active player sessions on connected servers right now.</span>
             <button
               type="button"
@@ -248,7 +244,7 @@ export function DashboardPage() {
                         </span>
                       )}
                     </div>
-                    <div className="font-mono text-[10px] text-[#636b7d]">
+                    <div className="font-mono text-[10px] text-[#8993a8]">
                       {pl.server || 'survival'}
                       {pl.playtimeSec ? ` · ${formatPlaytime(pl.playtimeSec)}` : ''}
                     </div>
@@ -260,7 +256,7 @@ export function DashboardPage() {
                       openInspector(pl.uuid, 'punish');
                     }}
                     title={`Quick punish ${pl.username}`}
-                    className="ml-0.5 rounded-md p-1 text-[#636b7d] opacity-60 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-300 transition-all cursor-pointer"
+                    className="ml-0.5 rounded-md p-1 text-[#8993a8] opacity-60 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-300 transition-all cursor-pointer"
                   >
                     <Gavel className="h-3 w-3" />
                   </button>
@@ -277,9 +273,9 @@ export function DashboardPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div>
               <h2 className="text-[13.5px] font-semibold text-[#f4f5f7]">
-                Moderation Velocity
+                Reports and sanctions
               </h2>
-              <div className="mt-1 flex items-center gap-4 text-xs text-[#636b7d]">
+              <div className="mt-1 flex items-center gap-4 text-xs text-[#8993a8]">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-[#6366f1]" />
                   <span>Reports & Tickets</span>
@@ -306,7 +302,7 @@ export function DashboardPage() {
                 type="button"
                 onClick={loadData}
                 title="Refresh metrics"
-                className="rounded-lg p-1.5 text-[#636b7d] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+                className="rounded-lg p-1.5 text-[#8993a8] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -343,11 +339,12 @@ export function DashboardPage() {
             </div>
 
             <div className="divide-y divide-white/[0.05]">
+              {!staffRosterDisplay.length && <p className="py-5 text-xs text-slate-400">No staff activity is available for this period.</p>}
               {staffRosterDisplay.map((st: any) => (
                 <div
                   key={st.name}
                   onClick={() => navigate('/analytics')}
-                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0.5 hover:bg-white/[0.02] rounded-lg px-1.5 -mx-1.5 transition-colors cursor-pointer"
+                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0.5 hover:bg-white/[0.02] rounded-lg px-1.5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <McAvatar username={st.name} size={26} />
@@ -355,8 +352,8 @@ export function DashboardPage() {
                       <div className="truncate text-xs font-medium text-[#f4f5f7]">
                         {st.name}
                       </div>
-                      <div className="font-mono text-[10.5px] text-[#636b7d]">
-                        {st.punishments} sanctions · {st.resolvedTickets} replies
+                      <div className="font-mono text-[10.5px] text-[#8993a8]">
+                        {st.punishments} sanctions · {st.resolvedTickets} {st.resolvedTickets === 1 ? 'reply' : 'replies'}
                       </div>
                     </div>
                   </div>
@@ -368,8 +365,8 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between text-[11.5px] text-[#636b7d]">
-            <span>Auto-AI Triage Active</span>
+          <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between text-[11.5px] text-[#8993a8]">
+            <span>Staff activity · 30 days</span>
             <button
               type="button"
               onClick={() => navigate('/settings?tab=staff')}
@@ -386,9 +383,9 @@ export function DashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
           <div>
             <h2 className="text-[13.5px] font-semibold text-[#f4f5f7]">
-              Live Moderation Stream
+              Recent activity
             </h2>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Incoming player reports, issued sanctions, and staff actions
             </p>
           </div>
@@ -448,7 +445,7 @@ export function DashboardPage() {
                       openInspector(item.targetUuid, 'overview');
                     }
                   }}
-                  className="group flex items-center justify-between gap-3 py-2.5 hover:bg-white/[0.02] px-2 -mx-2 rounded-lg transition-colors cursor-pointer"
+                  className="group flex items-center justify-between gap-3 py-2.5 hover:bg-white/[0.02] px-2 rounded-lg transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {item.targetUuid ? (
@@ -496,7 +493,7 @@ export function DashboardPage() {
                             </span>
                           )}
                       </div>
-                      <div className="truncate text-xs text-[#636b7d]">
+                      <div className="truncate text-xs text-[#8993a8]">
                         {item.subtitle || `Actor: ${item.actor}`}
                       </div>
                     </div>
@@ -506,7 +503,7 @@ export function DashboardPage() {
                     className="flex items-center gap-2 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                    <span className="font-mono text-[11px] text-[#8993a8] tabular-nums">
                       {formatRelativeTime(tsVal)}
                     </span>
                     {item.ticketId ? (

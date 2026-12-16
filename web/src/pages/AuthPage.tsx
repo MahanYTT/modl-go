@@ -281,7 +281,7 @@ export function AuthPage({
   };
 
   return (
-    <div className="workstation-mesh min-h-screen w-full flex flex-col items-center justify-center p-4 relative overflow-hidden">
+    <div className="workstation-mesh auth-stage min-h-dvh w-full flex flex-col items-center justify-center p-4 relative overflow-hidden">
       <div className="w-full max-w-[410px] relative z-10 animate-panel-in">
         {/* Top Brand Emblem */}
         <div className="mb-6 flex flex-col items-center text-center">
@@ -293,14 +293,14 @@ export function AuthPage({
                 className="h-7 w-7 rounded-lg object-cover"
               />
             ) : (
-              <Shield className="h-5 w-5 text-indigo-300" />
+              <img src="/orbit.svg" alt="" className="size-full p-0.5" />
             )}
           </div>
           <h1 className="text-xl font-semibold tracking-tight text-[#f4f5f7]">
             {brandTitle}
           </h1>
           <p className="mt-1 text-xs text-[#98a0b3]">
-            Moderation & Triage Control Plane
+            Orbital Control · Staff sign-in
           </p>
         </div>
 
@@ -411,7 +411,7 @@ export function AuthPage({
                   Network Display Name
                 </label>
                 <div className="relative">
-                  <Server className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
+                  <Server className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8993a8]" />
                   <input
                     type="text"
                     required
@@ -440,7 +440,7 @@ export function AuthPage({
                   Super Admin Email
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8993a8]" />
                   <input
                     type="email"
                     required
@@ -456,7 +456,7 @@ export function AuthPage({
                   Super Admin Password (min 8 chars)
                 </label>
                 <div className="relative">
-                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8993a8]" />
                   <input
                     type="password"
                     minLength={8}
@@ -526,14 +526,14 @@ export function AuthPage({
                       Staff Email
                     </label>
                     <div className="relative">
-                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
+                      <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8993a8]" />
                       <input
                         type="email"
                         required
                         autoComplete="username"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="staff@orbitalsmp.com"
+                        placeholder="staff@orbitalsmp.net"
                         className="w-full rounded-xl glass-input pl-10 pr-3.5 py-2.5 text-sm"
                       />
                     </div>
@@ -543,7 +543,7 @@ export function AuthPage({
                       Password
                     </label>
                     <div className="relative">
-                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
+                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8993a8]" />
                       <input
                         type="password"
                         required
@@ -576,13 +576,13 @@ export function AuthPage({
                         Staff Email
                       </label>
                       <div className="relative">
-                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#636b7d]" />
+                        <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8993a8]" />
                         <input
                           type="email"
                           required
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder="staff@orbitalsmp.com"
+                          placeholder="staff@orbitalsmp.net"
                           className="w-full rounded-xl glass-input pl-10 pr-3.5 py-2.5 text-sm"
                         />
                       </div>
@@ -631,7 +631,7 @@ export function AuthPage({
                         setOtpSent(false);
                         setOtpCode('');
                       }}
-                      className="w-full text-center text-xs text-[#636b7d] hover:text-white cursor-pointer"
+                      className="w-full text-center text-xs text-[#8993a8] hover:text-white cursor-pointer"
                     >
                       Use a different email
                     </button>
@@ -665,7 +665,7 @@ export function AuthPage({
                 </div>
               )}
 
-              <div className="pt-2.5 border-t border-white/[0.065] flex items-center justify-between text-xs text-[#636b7d]">
+              <div className="pt-2.5 border-t border-white/[0.065] flex items-center justify-between text-xs text-[#8993a8]">
                 <button
                   type="button"
                   onClick={() => navigate('/portal')}
@@ -687,8 +687,8 @@ export function AuthPage({
           )}
         </GlassPanel>
 
-        <p className="mt-5 text-center font-mono text-[10.5px] text-[#636b7d]">
-          {brandTitle} · Orbital Control Workstation
+        <p className="mt-5 text-center font-mono text-[10.5px] text-[#8993a8]">
+          {brandTitle} · Orbital Control
         </p>
       </div>
     </div>

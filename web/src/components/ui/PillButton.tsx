@@ -50,7 +50,7 @@ export const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
       children,
       disabled,
       onMouseEnter,
-      onMouseMove,
+
       onMouseLeave,
       ...rest
     },
@@ -74,6 +74,9 @@ export const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
       const el = innerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
+      const radius = Math.hypot(Math.max(e.clientX - rect.left, rect.right - e.clientX),
+        Math.max(e.clientY - rect.top, rect.bottom - e.clientY));
+      el.style.setProperty('--diameter', Math.ceil(radius * 2 + 2) + 'px');
       el.style.setProperty('--x', `${(e.clientX - rect.left).toFixed(1)}px`);
       el.style.setProperty('--y', `${(e.clientY - rect.top).toFixed(1)}px`);
     }, []);
@@ -89,10 +92,7 @@ export const PillButton = React.forwardRef<HTMLButtonElement, PillButtonProps>(
           trackOrigin(e);
           onMouseEnter?.(e);
         }}
-        onMouseMove={(e) => {
-          trackOrigin(e);
-          onMouseMove?.(e);
-        }}
+        aria-busy={loading || undefined}
         onMouseLeave={(e) => {
           trackOrigin(e);
           onMouseLeave?.(e);

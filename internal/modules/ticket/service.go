@@ -16,6 +16,7 @@ import (
 	modlv1 "modl-go/gen/modl/v1"
 	"modl-go/internal/ai"
 	"modl-go/internal/config"
+	"modl-go/internal/discord"
 	"modl-go/internal/email"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
@@ -25,11 +26,11 @@ import (
 )
 
 const (
-	MaxVerificationAttempts       = 5
-	VerificationCodeExpiryMs      = 5 * 60 * 1000
-	VerificationTokenExpiryMs     = 5 * 60 * 1000
-	DefaultReplyPlaceholder       = ""
-	StaffNoteType                 = "staff-note"
+	MaxVerificationAttempts   = 5
+	VerificationCodeExpiryMs  = 5 * 60 * 1000
+	VerificationTokenExpiryMs = 5 * 60 * 1000
+	DefaultReplyPlaceholder   = ""
+	StaffNoteType             = "staff-note"
 )
 
 var (
@@ -760,18 +761,16 @@ func (s *Service) CreateTicket(ctx context.Context, srv *models.Server, req *mod
 	if err != nil {
 		return nil, err
 	}
+	if !forceUnfinished {
+		s.ticketWebhook(ctx, saved)
+	}
 	if !forceUnfinished && cat.IsReport() && saved.AIAnalysis == nil && s.isAutoAIReviewEnabled(ctx, srv.ID) {
 		if !s.hasExternalAICredentials(ctx, srv.ID) {
 			if aiRes, aiErr := s.RunTicketAIAnalysis(ctx, srv.ID, saved.ID, false); aiErr == nil && aiRes != nil {
 				saved.AIAnalysis = aiRes
 			}
 		} else {
-			srvID, tktID := srv.ID, saved.ID
-			go func() {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-				defer cancel()
-				_, _ = s.RunTicketAIAnalysis(bgCtx, srvID, tktID, false)
-			}()
+			go s.analyzeChatReportAsync(srv.ID, saved.ID)
 		}
 	}
 	if !forceUnfinished {
@@ -1424,6 +1423,9 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 		s.InvalidateTickets(srv.ID, saved.ID)
 	}
 
+	if !forceUnfinished {
+		s.ticketWebhook(ctx, saved)
+	}
 	if !forceUnfinished && (cat == CategoryChat || cat == CategoryPlayer) && saved.AIAnalysis == nil && s.isAutoAIReviewEnabled(ctx, srv.ID) {
 		if !s.hasExternalAICredentials(ctx, srv.ID) {
 			if aiRes, aiErr := s.RunTicketAIAnalysis(ctx, srv.ID, saved.ID, false); aiErr == nil && aiRes != nil {
@@ -1438,19 +1440,22 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 
 func parseChatLogLine(line string, fallbackMs int64) ChatMessage {
 	// Support optional "[HH:MM:SS] <sender>: message" or plain string
-	trimmed := strings.TrimSpace(line)
+	trimmed := plainChat(line)
 	if strings.HasPrefix(trimmed, "[") {
 		if idx := strings.Index(trimmed, "] "); idx > 1 {
 			rest := strings.TrimSpace(trimmed[idx+2:])
 			if colon := strings.Index(rest, ": "); colon > 0 {
 				return ChatMessage{
-					Sender:      strings.TrimSpace(rest[:colon]),
+					Sender:      strings.Trim(rest[:colon], "<> "),
 					Content:     strings.TrimSpace(rest[colon+2:]),
 					TimestampMs: fallbackMs,
 				}
 			}
 			return ChatMessage{Content: rest, TimestampMs: fallbackMs}
 		}
+	}
+	if sender, content, ok := strings.Cut(trimmed, ": "); ok && IsValidMinecraftUsername(strings.Trim(sender, "<> ")) {
+		return ChatMessage{Sender: strings.Trim(sender, "<> "), Content: content, TimestampMs: fallbackMs}
 	}
 	return ChatMessage{Content: trimmed, TimestampMs: fallbackMs}
 }
@@ -1561,8 +1566,11 @@ func (s *Service) DismissReport(ctx context.Context, srv *models.Server, ticketI
 }
 
 func (s *Service) ResolveReport(ctx context.Context, srv *models.Server, ticketID, resolvedBy, resolution, punishmentID string) (*Ticket, error) {
-	return s.closeReport(ctx, srv, ticketID, resolvedBy,
-		"Thank you for creating this report. After careful review, we have accepted this and the reported player has received a punishment.",
+	message := "Staff have reviewed and resolved your report. Thank you for letting us know."
+	if punishmentID != "" {
+		message = "Your report was accepted. Staff have taken action."
+	}
+	return s.closeReport(ctx, srv, ticketID, resolvedBy, message,
 		func(t *Ticket, now int64) {
 			if t.Data == nil {
 				t.Data = make(map[string]any)
@@ -1587,6 +1595,9 @@ func (s *Service) closeReport(ctx context.Context, srv *models.Server, ticketID,
 	}
 	if t.Locked || t.Status.IsTerminal() {
 		return t, nil
+	}
+	if !t.Type.IsReport() {
+		closeMsg = "Staff have closed this ticket."
 	}
 	now := httpx.NowMs()
 	reply := TicketReply{
@@ -1622,4 +1633,16 @@ func nonEmpty(v, def string) string {
 
 func ToStructPB(m map[string]any) *structpb.Struct {
 	return MapToStruct(m)
+}
+
+func (s *Service) ticketWebhook(ctx context.Context, t *Ticket) {
+	ws := discord.Load(ctx, s.store.DB(), t.ServerID)
+	if ws == nil || !ws.GetNotifications().GetNewTickets() {
+		return
+	}
+	desc := fmt.Sprintf("**%s** · %s", t.Type, t.Subject)
+	if t.Type.IsReport() {
+		desc += "\nReported player · " + t.ReportedPlayer
+	}
+	discord.Notify(ws, "New ticket #"+t.ID, desc, 0x818cf8)
 }

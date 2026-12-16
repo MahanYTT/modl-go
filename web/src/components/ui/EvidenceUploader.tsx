@@ -27,7 +27,7 @@ export function resolveMediaSrc(rawUrl?: string): string {
   if (rawUrl.startsWith('/v1/') || rawUrl.startsWith('/v2/') || rawUrl.startsWith('/v3/')) {
     return apiUrl(rawUrl);
   }
-  return rawUrl;
+  return /^https?:\/\//i.test(rawUrl) || /^\/(?![\/\\])/.test(rawUrl) ? rawUrl : '';
 }
 
 export function isLikelyImage(url?: string, mimeOrName?: string): boolean {
@@ -177,7 +177,7 @@ export function EvidenceUploader({
               onChange('');
               setUploadedFile(null);
             }}
-            className="rounded-full p-1 text-[#6c7486] hover:text-white cursor-pointer"
+            className="rounded-full p-1 text-[#8993a8] hover:text-white cursor-pointer"
             title="Clear attachment"
           >
             <X className="h-3.5 w-3.5" />
@@ -219,6 +219,7 @@ export interface EvidenceDisplayItem {
   fileName?: string;
   type?: string;
   contentType?: string;
+  fileType?: string;
 }
 
 export function EvidenceGallery({
@@ -242,11 +243,9 @@ export function EvidenceGallery({
           const src = resolveMediaSrc(rawUrl);
           const label =
             ev.text || ev.description || ev.fileName || rawUrl || `Proof #${idx + 1}`;
-          const isImg =
-            Boolean(src) &&
-            (isLikelyImage(rawUrl, `${ev.contentType || ''} ${ev.fileName || ''} ${ev.type || ''}`) ||
-              (rawUrl.startsWith('/v1/public/media/file/') && !isLikelyVideo(rawUrl, ev.contentType)));
-          const isVid = Boolean(src) && isLikelyVideo(rawUrl, `${ev.contentType || ''} ${ev.fileName || ''}`);
+          const mime = [ev.contentType, ev.fileType, ev.fileName, ev.type].filter(Boolean).join(' ');
+          const isVid = Boolean(src) && isLikelyVideo(rawUrl, mime);
+          const isImg = Boolean(src) && !isVid && isLikelyImage(rawUrl, mime);
 
           return (
             <div
@@ -293,11 +292,11 @@ export function EvidenceGallery({
                 )}
 
                 <div className="min-w-0">
-                  <div className="truncate font-medium text-[#e5e7eb]">
+                  <div className={src ? "truncate font-medium text-[#e5e7eb]" : "whitespace-pre-wrap break-words leading-5 text-[#e5e7eb]"}>
                     {label}
                   </div>
                   {rawUrl && (
-                    <div className="truncate font-mono text-[10px] text-[#6c7486]">
+                    <div className="truncate font-mono text-[10px] text-[#8993a8]">
                       {rawUrl}
                     </div>
                   )}

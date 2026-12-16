@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code2,
   Gavel,
@@ -21,8 +21,12 @@ import {
   Modal,
 } from '../components/ui/Primitives';
 
+function logProof(line: TerminalLogEntry) {
+  return `[${new Date(line.timestamp).toISOString()} · ${line.serverName} · ${line.kind} #${line.id}] ${line.username}: ${line.content}`;
+}
+
 export function LogsTerminalPage() {
-  const { openInspector, realtimeTick, toast } = useWorkstation();
+  const { openInspector, toast, user } = useWorkstation();
 
   const [kind, setKind] = useState<'all' | 'chat' | 'command' | 'audit'>('all');
   const [query, setQuery] = useState('');
@@ -41,7 +45,13 @@ export function LogsTerminalPage() {
   const [contextLines, setContextLines] = useState<TerminalLogEntry[]>([]);
   const [contextLoading, setContextLoading] = useState(false);
 
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
   const loadStream = useCallback(async () => {
+    if (document.hidden) return;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     setLoading(true);
     setRegexError(null);
     try {
@@ -66,13 +76,14 @@ export function LogsTerminalPage() {
       const res = await apiFetch<{
         entries: TerminalLogEntry[];
         servers: string[];
-      }>(`/v1/panel/logs/stream?${qs.toString()}`);
+      }>(`/v1/panel/logs/stream?${qs.toString()}`, { signal: controller.signal });
 
       setEntries(Array.isArray(res?.entries) ? res.entries : []);
       if (Array.isArray(res?.servers)) {
         setServers(res.servers);
       }
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       if (useRegex) {
         setRegexError(err?.message || 'Invalid regular expression');
       } else {
@@ -83,14 +94,14 @@ export function LogsTerminalPage() {
         });
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [kind, query, useRegex, playerFilter, serverFilter, timeRange, toast]);
 
   useEffect(() => {
     const t = window.setTimeout(() => loadStream(), 100);
     return () => window.clearTimeout(t);
-  }, [loadStream, realtimeTick]);
+  }, [loadStream]);
 
   useEffect(() => {
     if (!liveTail) return;
@@ -135,7 +146,7 @@ export function LogsTerminalPage() {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-84px)] animate-panel-in">
+    <div className="flex flex-col h-[calc(100dvh-150px)] md:h-[calc(100dvh-94px)] min-h-[440px] animate-panel-in">
       {/* SINGLE UNIFIED FORENSIC TERMINAL WINDOW (Header + Monospace Stream in one cohesive Candel instrument) */}
       <div className="flex-1 rounded-2xl border border-white/[0.075] bg-[#07090d] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden flex flex-col min-h-0">
         {/* Integrated Terminal Toolbar */}
@@ -150,12 +161,12 @@ export function LogsTerminalPage() {
                   { value: 'all', label: 'All' },
                   { value: 'chat', label: 'Chat' },
                   { value: 'command', label: '/Cmds' },
-                  { value: 'audit', label: 'System' },
+                  ...(user?.isSuperAdmin || user?.permissions?.includes('admin.audit.view.logs') ? [{ value: 'audit' as const, label: 'System' }] : []),
                 ]}
               />
 
               <div className="relative flex items-center">
-                <Search className="absolute left-2.5 h-3.5 w-3.5 text-[#636b7d]" />
+                <Search className="absolute left-2.5 h-3.5 w-3.5 text-[#8993a8]" />
                 <input
                   type="text"
                   value={query}
@@ -174,7 +185,7 @@ export function LogsTerminalPage() {
                   className={`absolute right-1 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors cursor-pointer ${
                     useRegex
                       ? 'bg-indigo-500 text-white'
-                      : 'text-[#636b7d] hover:text-white'
+                      : 'text-[#8993a8] hover:text-white'
                   }`}
                 >
                   <Code2 className="h-2.5 w-2.5" />
@@ -183,7 +194,7 @@ export function LogsTerminalPage() {
               </div>
 
               <div className="relative flex items-center">
-                <User className="absolute left-2.5 h-3.5 w-3.5 text-[#636b7d]" />
+                <User className="absolute left-2.5 h-3.5 w-3.5 text-[#8993a8]" />
                 <input
                   type="text"
                   value={playerFilter}
@@ -253,15 +264,15 @@ export function LogsTerminalPage() {
         </div>
 
         {/* Status Subbar */}
-        <div className="flex items-center justify-between border-b border-white/[0.045] px-4 py-1.5 font-mono text-[10.5px] text-[#636b7d]">
-          <span>orbital://logs/{kind}</span>
-          <span>{entries.length} lines · click any line for ±20 message context</span>
+        <div className="flex items-center justify-between border-b border-white/[0.045] px-4 py-1.5 font-mono text-[10.5px] text-[#8993a8]">
+          <span className="hidden sm:inline">orbital://logs/{kind}</span>
+          <span>{entries.length} lines{kind !== 'audit' && ' · select a line for ±20 messages'}</span>
         </div>
 
         {/* Fixed-Grid Aligned Forensic Stream */}
         <div className="flex-1 overflow-y-auto py-2 font-mono text-xs">
           {loading && entries.length === 0 ? (
-            <div className="py-16 text-center text-[#636b7d]">
+            <div className="py-16 text-center text-[#8993a8]">
               Streaming server logs…
             </div>
           ) : entries.length === 0 ? (
@@ -275,7 +286,7 @@ export function LogsTerminalPage() {
               <div
                 key={`${entry.kind}-${entry.id}`}
                 onClick={() => openContext(entry)}
-                className="group relative grid grid-cols-[64px_40px_1fr] sm:grid-cols-[66px_42px_minmax(130px,auto)_1fr] items-baseline gap-2.5 px-4 py-1 hover:bg-white/[0.035] transition-colors cursor-pointer"
+                className="group relative grid grid-cols-[60px_32px_minmax(0,1fr)] sm:grid-cols-[66px_42px_minmax(130px,auto)_1fr] items-baseline gap-2.5 px-4 py-1 hover:bg-white/[0.035] transition-colors cursor-pointer"
               >
                 <span className="text-[#555d70] select-none tabular-nums">
                   {formatTerminalClock(entry.timestamp)}
@@ -299,7 +310,7 @@ export function LogsTerminalPage() {
 
                 <span className="hidden sm:inline truncate text-[#c8ceda]">
                   {entry.serverName && (
-                    <span className="text-[#636b7d] mr-1.5">[{entry.serverName}]</span>
+                    <span className="text-[#8993a8] mr-1.5">[{entry.serverName}]</span>
                   )}
                   <strong className="font-medium text-[#e6e9ef]">
                     {entry.username || 'System'}:
@@ -307,7 +318,7 @@ export function LogsTerminalPage() {
                 </span>
 
                 <span
-                  className={`break-all pr-24 ${
+                  className={`break-all sm:pr-24 ${
                     entry.kind === 'command' ? 'text-amber-100/95' : 'text-[#ededf0]'
                   }`}
                 >
@@ -333,7 +344,7 @@ export function LogsTerminalPage() {
                       type="button"
                       onClick={() =>
                         openInspector(entry.uuid!, 'punish', {
-                          prefillReason: `Log evidence (${formatTerminalClock(entry.timestamp)}): "${entry.content.slice(0, 80)}"`,
+                          evidence: logProof(entry),
                         })
                       }
                       className="rounded bg-red-500/18 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-red-500/35 cursor-pointer"
@@ -401,10 +412,10 @@ export function LogsTerminalPage() {
                       icon={<Gavel className="h-3.5 w-3.5" />}
                       onClick={() => {
                         const u = selectedEntry.uuid!;
-                        const line = selectedEntry.content;
+                        const evidence = logProof(selectedEntry);
                         setSelectedEntry(null);
                         openInspector(u, 'punish', {
-                          prefillReason: `Log violation: "${line.slice(0, 90)}"`,
+                          evidence,
                         });
                       }}
                     >
@@ -419,7 +430,7 @@ export function LogsTerminalPage() {
       >
         <div className="rounded-xl border border-white/[0.07] bg-[#07090d] py-2 font-mono text-xs max-h-[54vh] overflow-y-auto">
           {contextLoading ? (
-            <div className="py-10 text-center text-[#636b7d]">
+            <div className="py-10 text-center text-[#8993a8]">
               Fetching ±20 surrounding messages…
             </div>
           ) : (
@@ -430,6 +441,7 @@ export function LogsTerminalPage() {
                 line.kind === selectedEntry.kind;
               return (
                 <div
+                  ref={isFocus ? node => { node?.scrollIntoView({ block: 'center' }); } : undefined}
                   key={`${line.kind}-${line.id}`}
                   className={`flex items-baseline gap-2.5 px-3.5 py-1 ${
                     isFocus
@@ -449,7 +461,7 @@ export function LogsTerminalPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => line.uuid && openInspector(line.uuid, 'overview')}
+                    onClick={() => { if (line.uuid) { setSelectedEntry(null); openInspector(line.uuid, 'overview'); } }}
                     className="font-medium text-indigo-300 hover:underline shrink-0 cursor-pointer"
                   >
                     {line.username}:

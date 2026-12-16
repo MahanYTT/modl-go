@@ -106,6 +106,8 @@ export function PublicPortalPage({
   // Debounced live Punishment ID auto-lookup on Appeal tab
   useEffect(() => {
     const clean = punishmentId.trim().replace(/^#/, '');
+    setAppealInfo(null);
+    setAppealInfoLoading(false);
     if (tab !== 'appeal' || clean.length < 4) {
       setAppealInfo(null);
       return;
@@ -153,6 +155,7 @@ export function PublicPortalPage({
       setPublicTicket(t);
       setNeedsOtp(false);
     } catch (err: any) {
+      setPublicTicket(null);
       if (err instanceof ApiError && err.status === 403) {
         setPublicTicket(null);
         setNeedsOtp(true);
@@ -228,7 +231,19 @@ export function PublicPortalPage({
     e.preventDefault();
     setSubmitting(true);
     try {
-      const res = await apiFetch<any>('/v1/public/tickets', {
+      const token = searchParams.get('token');
+      const reference = punishmentId.trim().replace(/^#/, '');
+      const isAppeal = type === 'appeal';
+      if (isAppeal && (!appealInfo?.playerUuid || reference !== appealInfo.id || !appealInfo.appealable || !appealInfo.active)) {
+        throw new Error('Enter the ID of an active, appealable sanction.');
+      }
+      const res = isAppeal ? await apiFetch<any>(
+        '/v1/public/appeals' + (token ? '?token=' + encodeURIComponent(token) : ''), {
+          method: 'POST',
+          body: { punishmentId: reference, playerUuid: appealInfo.playerUuid,
+            email: contactEmail.trim(), reason: appealReason.trim(),
+            additionalData: { submittedUsername: playerName.trim() } },
+        }) : await apiFetch<any>('/v1/public/tickets', {
         method: 'POST',
         body: {
           type,
@@ -244,8 +259,9 @@ export function PublicPortalPage({
           },
         },
       });
-      const id = res?.id || res?.ticketId || res?.ticket?.id;
-      setCreatedTicketId(id || 'Submitted');
+      const id = res?.appealId || res?.id || res?.ticketId || res?.ticket?.id;
+      if (!id) throw new Error('Missing ticket reference. Check your email before resubmitting.');
+      setCreatedTicketId(id);
       toast({ title: `Submitted #${id || ''}` });
     } catch (err: any) {
       toast({ title: 'Submission failed', description: err?.message, tone: 'error' });
@@ -288,7 +304,7 @@ export function PublicPortalPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-400/28 bg-indigo-500/14">
-              <Shield className="h-4 w-4 text-indigo-300" />
+              <img src="/orbit.svg" alt="" className="size-full p-0.5" />
             </div>
             <div>
               <h1 className="text-[17px] font-semibold tracking-tight text-white">
@@ -360,6 +376,7 @@ export function PublicPortalPage({
         {/* Calm Segmented Portal Switcher */}
         <div>
           <SegmentedControl
+            className="max-sm:grid! max-sm:grid-cols-2 max-sm:w-full max-sm:[&>button]:justify-center"
             value={tab}
             onChange={(next) => {
               setTab(next);
@@ -401,7 +418,7 @@ export function PublicPortalPage({
           </GlassPanel>
         )}
 
-        {tab === 'appeal' && (
+        {tab === 'appeal' && !createdTicketId && (
           <GlassPanel className="p-6">
             <form
               onSubmit={(e) =>
@@ -418,7 +435,7 @@ export function PublicPortalPage({
                 <h2 className="text-[15px] font-semibold text-white">
                   Submit a Ban or Mute Appeal
                 </h2>
-                <p className="mt-0.5 text-xs text-[#636b7d]">
+                <p className="mt-0.5 text-xs text-[#8993a8]">
                   Provide your disconnect reference ID so moderators can review logs and proof quickly.
                 </p>
               </div>
@@ -443,7 +460,7 @@ export function PublicPortalPage({
                   </label>
                   <input
                     type="text"
-                    value={punishmentId}
+                    value={punishmentId} required
                     onChange={(e) => setPunishmentId(e.target.value)}
                     placeholder="e.g. a1b2c3d4e5f6"
                     className="w-full h-9 rounded-xl glass-input px-3.5 font-mono text-xs"
@@ -451,10 +468,10 @@ export function PublicPortalPage({
                 </div>
                 <div>
                   <label className="block text-xs text-[#98a0b3] mb-1.5">
-                    Contact Email (optional)
+                    Contact Email
                   </label>
                   <input
-                    type="email"
+                    type="email" required
                     value={contactEmail}
                     onChange={(e) => setContactEmail(e.target.value)}
                     placeholder="you@example.com"
@@ -496,6 +513,8 @@ export function PublicPortalPage({
                     )}
                   </div>
                 </div>
+              ) : punishmentId.trim().length >= 4 ? (
+                <p className="text-xs text-amber-300">Enter the reference from your disconnect message to verify the sanction.</p>
               ) : null}
 
               <div>
@@ -518,6 +537,7 @@ export function PublicPortalPage({
                   variant="primary"
                   size="md"
                   loading={submitting}
+                  disabled={appealInfoLoading || !appealInfo?.active || !appealInfo?.appealable || appealInfo?.id !== punishmentId.trim().replace(/^#/, '')}
                 >
                   Submit Appeal
                 </PillButton>
@@ -526,7 +546,7 @@ export function PublicPortalPage({
           </GlassPanel>
         )}
 
-        {tab === 'support' && (
+        {tab === 'support' && !createdTicketId && (
           <GlassPanel className="p-6">
             <form
               onSubmit={(e) =>
@@ -538,7 +558,7 @@ export function PublicPortalPage({
                 <h2 className="text-[15px] font-semibold text-white">
                   Open a Support Ticket
                 </h2>
-                <p className="mt-0.5 text-xs text-[#636b7d]">
+                <p className="mt-0.5 text-xs text-[#8993a8]">
                   Report bugs, billing or gameplay issues, or submit a staff application.
                 </p>
               </div>
@@ -627,7 +647,7 @@ export function PublicPortalPage({
               <input
                 type="text"
                 value={lookupId}
-                onChange={(e) => setLookupId(e.target.value)}
+                onChange={(e) => { setLookupId(e.target.value); setOtpToken(''); setNeedsOtp(false); setPublicTicket(null); }}
                 placeholder="Enter Ticket Reference ID (e.g. APPEAL-123456)…"
                 className="flex-1 h-9 rounded-xl glass-input px-3.5 font-mono text-xs"
               />
@@ -739,7 +759,7 @@ export function PublicPortalPage({
         {tab === 'rules' && (
           <div className="space-y-4">
             {categories.length === 0 ? (
-              <GlassPanel className="p-8 text-center text-xs text-[#636b7d]">
+              <GlassPanel className="p-8 text-center text-xs text-[#8993a8]">
                 No public rules or guides published yet. Staff can publish articles in Settings → Rules & Import.
               </GlassPanel>
             ) : (

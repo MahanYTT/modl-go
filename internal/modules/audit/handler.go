@@ -22,8 +22,16 @@ type Handler struct {
 }
 
 func NewHandler(db *sql.DB, hub *realtime.Hub, perms models.PermissionChecker) *Handler {
+	svc := NewService(db)
+	if hub != nil {
+		svc.onModification = func(serverID string, p parsedPunishment, ts int64) {
+			hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_PLAYERS, p.PlayerUUID)
+			mod := p.Modifications[len(p.Modifications)-1]
+			hub.PushPunishments(serverID, nil, []*modlv1.SyncModifiedPunishment{{MinecraftUuid: p.PlayerUUID, Punishment: &modlv1.SyncPunishmentWithModifications{Id: p.ID, Modifications: []*modlv1.SyncPunishmentModification{{Type: mod.Type, Timestamp: &ts, EffectiveDuration: mod.EffectiveDuration}}}}})
+		}
+	}
 	return &Handler{
-		service: NewService(db),
+		service: svc,
 		hub:     hub,
 		perms:   perms,
 	}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { previewStep, useReview } from '../lib/review';
+import { useParams, useSearchParams } from 'react-router-dom';
 import {
   Bot,
   CheckCircle2,
@@ -62,6 +63,8 @@ export function TicketsPage() {
     refreshLiveKpis,
     toast,
   } = useWorkstation();
+  const { id: routeId } = useParams();
+  const [mobileDetail, setMobileDetail] = useState(!!routeId || location.search.includes('id='));
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [bucket, setBucket] = useState(searchParams.get('bucket') || 'all');
@@ -146,7 +149,7 @@ export function TicketsPage() {
       }>(`/v1/panel/tickets/triage?${qs.toString()}`);
 
       let list = Array.isArray(res?.tickets) ? res.tickets : [];
-      const paramId = searchParams.get('id');
+      const paramId = searchParams.get('id') || routeId;
       if (paramId && !list.some((t) => t.id === paramId)) {
         try {
           const single = await apiFetch<any>(`/v1/panel/tickets/${paramId}`);
@@ -169,7 +172,7 @@ export function TicketsPage() {
         return keep;
       });
       setSelectedId((prev) => {
-        if (paramId) return paramId;
+        if (paramId && !prev && list.some(t => t.id === paramId)) return paramId;
         if (prev && list.some((t) => t.id === prev)) return prev;
         return list[0]?.id ?? null;
       });
@@ -182,7 +185,7 @@ export function TicketsPage() {
     } finally {
       setLoading(false);
     }
-  }, [bucket, statusFilter, priorityFilter, aiOnly, search, searchParams, toast]);
+  }, [bucket, statusFilter, priorityFilter, aiOnly, search, searchParams, routeId, toast]);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -259,7 +262,7 @@ export function TicketsPage() {
 
   const handlePunishReported = useCallback(
     (t: TriageTicket) => {
-      const targetUuid = t.reportedPlayerUuid || t.creatorUuid;
+      const targetUuid = t.reportedPlayerUuid || (['chat','player'].includes(t.type) ? '' : t.creatorUuid);
       if (!targetUuid) {
         toast({
           title: 'No player UUID attached to this ticket',
@@ -268,8 +271,10 @@ export function TicketsPage() {
         return;
       }
       openInspector(targetUuid, 'punish', {
-        attachTicketId: t.id,
-        preselectOrdinal: t.aiAnalysis?.suggestedAction?.punishmentTypeId,
+        attachTicketId: t.status === "closed" ? undefined : t.id,
+        preselectOrdinal: t.aiAnalysis?.dismissed ? undefined : t.aiAnalysis?.suggestedAction?.punishmentTypeId,
+        severity: t.aiAnalysis?.dismissed ? undefined : t.aiAnalysis?.severity,
+        evidence: t.aiAnalysis?.dismissed ? '' : t.aiAnalysis?.flaggedMessageIndices?.map(i => t.chatMessages?.[i]?.content).filter(Boolean).join('\n'),
         prefillReason:
           t.aiAnalysis?.recommendedReason || `Report #${t.id}: ${t.subject}`,
       });
@@ -285,7 +290,7 @@ export function TicketsPage() {
         tag === 'textarea' ||
         tag === 'select' ||
         (e.target as HTMLElement)?.isContentEditable;
-      if (isEditable || e.metaKey || e.ctrlKey || e.altKey || createOpen || shortcutsOpen)
+      if (document.querySelector('[role=dialog], [data-overlay]') || e.defaultPrevented || e.repeat && ['c','p','r'].includes(e.key.toLowerCase()) || isEditable || e.metaKey || e.ctrlKey || e.altKey || createOpen || shortcutsOpen)
         return;
 
       if (e.key === '?') {
@@ -368,8 +373,8 @@ export function TicketsPage() {
         },
       });
       toast({
-        title: `Updated ${res?.updated ?? ids.length} ticket(s)`,
-        tone: 'success',
+        title: `Updated ${res?.updated ?? 0} of ${ids.length} tickets`,
+        tone: res.updated === ids.length ? 'success' : 'error',
       });
       setCheckedIds(new Set());
       await loadTriage();
@@ -432,7 +437,7 @@ export function TicketsPage() {
         `/v1/panel/settings/ai-apply-punishment/${selectedTicket.id}`,
         {
           method: 'POST',
-          body: { resolveTicket: true },
+          body: { resolveTicket: true, verdictAt: selectedTicket.aiAnalysis?.analyzedAt },
         },
       );
       toast({
@@ -452,7 +457,7 @@ export function TicketsPage() {
     }
   };
 
-  const handleDismissAndResolve = async () => {
+  const handleDismissVerdict = async () => {
     if (!selectedTicket) return;
     setAiBusy(true);
     try {
@@ -460,10 +465,10 @@ export function TicketsPage() {
         `/v1/panel/settings/ai-dismiss-suggestion/${selectedTicket.id}`,
         {
           method: 'POST',
-          body: { resolveTicket: true, reason: 'Insufficient evidence / dismissed' },
+          body: { resolveTicket: false, verdictAt: selectedTicket.aiAnalysis?.analyzedAt },
         },
       );
-      toast({ title: `Dismissed & resolved #${selectedTicket.id}` });
+      toast({ title: `Dismissed verdict on #${selectedTicket.id}` });
       await loadTriage();
       await refreshLiveKpis();
     } catch (err: any) {
@@ -642,6 +647,13 @@ export function TicketsPage() {
     selectedTicket?.aiAnalysis?.flaggedMessageIndices || [],
   );
   const recOrdinal = selectedTicket?.aiAnalysis?.suggestedAction?.punishmentTypeId;
+  const review = useReview(selectedTicket?.reportedPlayerUuid, recOrdinal, realtimeTick + (selectedTicket?.aiAnalysis?.analyzedAt ?? 0));
+  const links = review?.data?.linkedAccounts ?? [];
+  const preview = review?.data?.preview;
+  const step = previewStep(preview, selectedTicket?.aiAnalysis?.severity);
+  useEffect(() => {
+    document.querySelector('[data-current-case="true"]')?.scrollIntoView({block:'nearest'});
+  }, [selectedId]);
   const recType =
     recOrdinal !== undefined
       ? punishmentTypes.find((p) => p.ordinal === recOrdinal)
@@ -665,7 +677,7 @@ export function TicketsPage() {
   }, [staffIdentity, staffList]);
 
   return (
-    <div className="flex flex-col h-[calc(100vh-84px)] gap-3 animate-panel-in">
+    <div className="flex flex-col h-[calc(100dvh-150px)] md:h-[calc(100dvh-94px)] min-h-[510px] gap-3 animate-panel-in">
       {/* SINGLE-ROW STREAMLINED TRIAGE TOOLBAR (Zero 20-pill box clutter) */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <SegmentedControl
@@ -741,7 +753,7 @@ export function TicketsPage() {
           </button>
 
           <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8993a8]" />
             <input
               ref={searchInputRef}
               type="text"
@@ -787,10 +799,10 @@ export function TicketsPage() {
       </div>
 
       {/* UNIFIED SPLIT-PANE STAGE (Single outer glass frame, 1px center divider — zero double borders!) */}
-      <GlassPanel className="grid grid-cols-1 lg:grid-cols-[340px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-white/[0.065] flex-1 min-h-0 overflow-hidden">
+      <GlassPanel className="grid grid-cols-1 lg:grid-cols-[minmax(245px,29%)_minmax(0,1fr)] divide-y lg:divide-y-0 lg:divide-x divide-white/[0.065] flex-1 min-h-0 overflow-hidden">
         {/* LEFT PANE: Triage Queue + Docked Non-Overlapping Bulk Bar */}
-        <div className="flex flex-col min-h-0 overflow-hidden">
-          <div className="flex h-10 items-center justify-between border-b border-white/[0.065] px-3.5 text-xs text-[#636b7d] shrink-0">
+        <div className={`${mobileDetail ? 'hidden' : 'flex'} lg:flex flex-col min-h-0 min-w-0 overflow-hidden`}>
+          <div className="flex h-10 items-center justify-between border-b border-white/[0.065] px-3.5 text-xs text-[#8993a8] shrink-0">
             <div className="flex items-center gap-2.5">
               <GlassCheckbox
                 checked={tickets.length > 0 && checkedIds.size === tickets.length}
@@ -816,7 +828,7 @@ export function TicketsPage() {
             <button
               type="button"
               onClick={loadTriage}
-              className="rounded-md p-1 text-[#636b7d] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+              className="rounded-md p-1 text-[#8993a8] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
               title="Refresh queue"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -905,9 +917,10 @@ export function TicketsPage() {
                     key={t.id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => setSelectedId(t.id)}
+                    data-current-case={selected}
+                    onClick={() => {setSelectedId(t.id); setMobileDetail(true);}}
                     onKeyDown={(ev) => {
-                      if (ev.key === 'Enter' || ev.key === ' ') setSelectedId(t.id);
+                      if (ev.key === 'Enter' || ev.key === ' ') {ev.preventDefault(); setSelectedId(t.id); setMobileDetail(true);}
                     }}
                     className={`group w-full px-3.5 py-3 text-left transition-colors cursor-pointer ${
                       selected
@@ -934,7 +947,7 @@ export function TicketsPage() {
                           <span className="truncate text-[13px] font-medium text-[#f4f5f7]">
                             {t.subject}
                           </span>
-                          <span className="font-mono text-[10.5px] text-[#636b7d] shrink-0 tabular-nums">
+                          <span className="font-mono text-[10.5px] text-[#8993a8] shrink-0 tabular-nums">
                             {formatRelativeTime(t.created)}
                           </span>
                         </div>
@@ -942,7 +955,7 @@ export function TicketsPage() {
                         <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-[#8e96a8]">
                           <div className="flex items-center gap-1.5 min-w-0 truncate">
                             <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotColor}`} />
-                            <span className="font-mono text-[11px] text-[#636b7d]">
+                            <span className="font-mono text-[11px] text-[#8993a8]">
                               #{t.id}
                             </span>
                             <span className="text-[#4e5565]">·</span>
@@ -978,7 +991,8 @@ export function TicketsPage() {
         </div>
 
         {/* RIGHT PANE: Triage Detail, Flattened AI Verdict Callout, Transcript & Unobstructed Composer */}
-        <div className="flex flex-col min-h-0 overflow-hidden">
+        <div className={`${mobileDetail ? 'flex' : 'hidden'} lg:flex flex-col min-h-0 min-w-0 overflow-hidden`}>
+          <button type="button" className="lg:hidden py-2 px-4 text-left text-xs text-indigo-300" onClick={() => setMobileDetail(false)}>← Back to queue</button>
           {!selectedTicket ? (
             <EmptyState
               icon={<MessageSquareWarning className="h-5 w-5" />}
@@ -1027,7 +1041,7 @@ export function TicketsPage() {
                     </PillButton>
 
                     {(selectedTicket.reportedPlayerUuid ||
-                      selectedTicket.creatorUuid) && (
+                      (!['chat','player'].includes(selectedTicket.type) && selectedTicket.creatorUuid)) && (
                       <PillButton
                         variant="danger"
                         size="xs"
@@ -1140,7 +1154,7 @@ export function TicketsPage() {
                           key={l.id}
                           type="button"
                           onClick={() => handleToggleTag(l.name)}
-                          className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[#636b7d] hover:bg-white/[0.04] hover:text-white cursor-pointer"
+                          className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[#8993a8] hover:bg-white/[0.04] hover:text-white cursor-pointer"
                         >
                           +{l.name}
                         </button>
@@ -1151,6 +1165,12 @@ export function TicketsPage() {
 
               {/* Scrollable Triage Content */}
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {links.length > 0 && <div className="flex flex-wrap gap-2 text-xs">
+                  {links.map(alt => <button key={alt.minecraftUuid} onClick={() => openInspector(alt.minecraftUuid)}
+                    className={`cursor-pointer rounded-lg px-3 py-2 text-left ${alt.activeBans ? 'bg-red-400/10 text-red-200' : 'bg-white/5 text-slate-300'}`}>
+                    {alt.activeBans ? 'Banned link' : 'Linked'} · {alt.username} · {alt.sharedIps} shared {alt.sharedIps === 1 ? 'IP' : 'IPs'} · {alt.risk} risk
+                  </button>)}
+                </div>}
                 {/* FLATTENED AI MODERATION VERDICT CALLOUT (Left accent rail — zero concentric box-in-box nesting!) */}
                 {(selectedTicket.type === 'chat' ||
                   selectedTicket.type === 'player' ||
@@ -1179,13 +1199,13 @@ export function TicketsPage() {
 
                       <button
                         type="button"
-                        disabled={aiBusy}
+                        disabled={aiBusy || selectedTicket.status === 'closed'}
                         onClick={handleRunAI}
                         className="inline-flex items-center gap-1 text-[11.5px] text-indigo-300 hover:text-white cursor-pointer disabled:opacity-50"
                       >
                         <Sparkles className="h-3 w-3" />
                         <span>
-                          {selectedTicket.aiAnalysis ? 'Re-Analyze' : 'Run Analysis'}
+                          {selectedTicket.aiAnalysis ? 'Re-run AI Analysis' : 'Run Analysis'}
                         </span>
                       </button>
                     </div>
@@ -1196,15 +1216,20 @@ export function TicketsPage() {
                           {selectedTicket.aiAnalysis.analysis}
                         </p>
 
-                        {(recType ||
-                          selectedTicket.aiAnalysis.recommendedPunishmentName) && (
+                        {!recType && !selectedTicket.aiAnalysis.recommendedPunishmentName && selectedTicket.status !== 'closed' && (
+                          <PillButton variant="ghost" size="xs" loading={aiBusy} onClick={handleDismissVerdict}>
+                            Dismiss Verdict
+                          </PillButton>
+                        )}
+                        {(recType || selectedTicket.aiAnalysis.recommendedPunishmentName) && (
                           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.07]">
                             <div className="text-xs">
                               <span className="text-[#98a0b3]">Recommendation: </span>
                               <strong className="text-white">
                                 {selectedTicket.aiAnalysis.recommendedPunishmentName ||
-                                  recType?.name}
+                                  recType?.name} · #{recOrdinal}
                               </strong>
+                              <p className="mt-1.5 font-mono text-indigo-200">{preview && step ? `${preview.priorOffenses} prior · ${preview.offenseLevel} tier · ${step.durationFormatted} ${step.punishmentType}` : review?.error || 'Review player before applying'}</p>
                               {selectedTicket.aiAnalysis.recommendedReason && (
                                 <span className="ml-2 font-mono text-[11px] text-[#8e96a8]">
                                   — {selectedTicket.aiAnalysis.recommendedReason}
@@ -1220,17 +1245,18 @@ export function TicketsPage() {
                                   size="xs"
                                   loading={aiBusy}
                                   icon={<Gavel className="h-3 w-3" />}
+                                  disabled={!preview || !recType}
                                   onClick={handleApplyAIPunishment}
                                 >
-                                  Apply Recommended Sanction
+                                  Apply & Resolve
                                 </PillButton>
                                 <PillButton
                                   variant="ghost"
                                   size="xs"
                                   loading={aiBusy}
-                                  onClick={handleDismissAndResolve}
+                                  onClick={handleDismissVerdict}
                                 >
-                                  Dismiss & Resolve
+                                  Dismiss Verdict
                                 </PillButton>
                               </div>
                             )}
@@ -1240,13 +1266,19 @@ export function TicketsPage() {
                     ) : (
                       <p className="text-xs text-[#98a0b3]">
                         {selectedTicket.aiAnalysis?.dismissed
-                          ? 'AI recommendation dismissed. Click Re-Analyze to evaluate again.'
+                          ? 'AI recommendation dismissed. Click Re-run AI Analysis to evaluate again.'
                           : 'Click Run Analysis to inspect attached evidence and suggest an OrbitalSMP sanction.'}
                       </p>
                     )}
                   </div>
                 )}
 
+                {selectedTicket.aiAnalysis?.context?.length ? (
+                  <details className="text-xs text-slate-400">
+                    <summary className="cursor-pointer">Nearby chat · {selectedTicket.aiAnalysis.context.length} lines</summary>
+                    {selectedTicket.aiAnalysis.context.map((line,i) => <p key={i} className="mt-2 break-words font-mono">{formatTerminalClock(line.timestamp)} · {line.sender} · {line.content}</p>)}
+                  </details>
+                ) : null}
                 {/* ATTACHED CHAT TRANSCRIPT (Code-diff style left highlight on flagged lines) */}
                 {Array.isArray(selectedTicket.chatMessages) &&
                   selectedTicket.chatMessages.length > 0 && (
@@ -1280,7 +1312,7 @@ export function TicketsPage() {
                                     : ''
                               }`}
                             >
-                              <span className="text-[#636b7d] shrink-0">
+                              <span className="text-[#8993a8] shrink-0">
                                 {formatTerminalClock(cm.timestamp)}
                               </span>
                               {cm.sender && (
@@ -1311,7 +1343,7 @@ export function TicketsPage() {
 
                 {/* CONVERSATION & STAFF NOTES */}
                 <div className="space-y-2.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#636b7d]">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8993a8]">
                     Activity & Replies
                   </div>
 
@@ -1334,7 +1366,7 @@ export function TicketsPage() {
                             <StatusPill tone="neutral">{rp.action}</StatusPill>
                           )}
                         </div>
-                        <span className="font-mono text-[10.5px] text-[#636b7d]">
+                        <span className="font-mono text-[10.5px] text-[#8993a8]">
                           {formatTimestamp(rp.created)}
                         </span>
                       </div>
@@ -1385,7 +1417,7 @@ export function TicketsPage() {
                       className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer ${
                         composerMode === 'reply'
                           ? 'bg-white/[0.09] text-white'
-                          : 'text-[#636b7d] hover:text-white'
+                          : 'text-[#8993a8] hover:text-white'
                       }`}
                     >
                       <MessageSquare className="h-3 w-3" />
@@ -1397,7 +1429,7 @@ export function TicketsPage() {
                       className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer ${
                         composerMode === 'note'
                           ? 'bg-amber-500/18 text-amber-200'
-                          : 'text-[#636b7d] hover:text-white'
+                          : 'text-[#8993a8] hover:text-white'
                       }`}
                     >
                       <StickyNote className="h-3 w-3" />
@@ -1409,7 +1441,7 @@ export function TicketsPage() {
                       className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer ${
                         showAttachBox || replyAttachmentUrl
                           ? 'bg-emerald-500/18 text-emerald-200'
-                          : 'text-[#636b7d] hover:text-white'
+                          : 'text-[#8993a8] hover:text-white'
                       }`}
                     >
                       <Paperclip className="h-3 w-3" />

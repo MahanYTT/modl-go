@@ -28,9 +28,6 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		r.Post("/checkout-session", h.checkout)
 		r.Post("/portal-session", h.portal)
 	})
-	r.Get("/players/{uuid}/replays", h.emptyReplays)
-	r.Get("/replays", h.emptyReplays)
-	r.Get("/replays/{id}", h.notFoundReplay)
 	r.Post("/settings/test-database", h.testDatabase)
 }
 
@@ -101,23 +98,6 @@ func (h *Handler) checkout(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) portal(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PortalSessionResponse{Url: "/settings"})
-}
-
-func (h *Handler) emptyReplays(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"replays": []any{},
-		"total":   0,
-		"page":    1,
-		"limit":   20,
-	})
-}
-
-func (h *Handler) notFoundReplay(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteError(w, r, http.StatusNotFound, "Replay feature is disabled in self-hosted mode")
-}
-
-func (h *Handler) emptyAIPunishmentTypes(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"types": []any{}})
 }
 
 func (h *Handler) testDatabase(w http.ResponseWriter, r *http.Request) {

@@ -43,7 +43,7 @@ export function AISettingsTab() {
 
   // AI Moderation toggles & punishment configs
   const [enableAiReview, setEnableAiReview] = useState(true);
-  const [enableAutomatedActions, setEnableAutomatedActions] = useState(false);
+
   const [aiConfigs, setAiConfigs] = useState<
     Record<string, { id: string; name: string; aiDescription: string; enabled: boolean }>
   >({});
@@ -71,8 +71,8 @@ export function AISettingsTab() {
     apiFetch<any>('/v1/panel/settings/ai-moderation')
       .then((res) => {
         if (res) {
-          setEnableAiReview(Boolean(res.enableAiReview ?? true));
-          setEnableAutomatedActions(Boolean(res.enableAutomatedActions ?? false));
+          setEnableAiReview(Boolean(res.enableAIReview ?? true));
+
           setAiConfigs(res.aiPunishmentConfigs || {});
         }
       })
@@ -157,8 +157,8 @@ export function AISettingsTab() {
       await apiFetch('/v1/panel/settings/ai-moderation', {
         method: 'PATCH',
         body: {
-          enableAiReview,
-          enableAutomatedActions,
+          enableAIReview: enableAiReview,
+
           aiPunishmentConfigs: aiConfigs,
         },
       });
@@ -170,26 +170,16 @@ export function AISettingsTab() {
     }
   };
 
+  const rules = Object.keys(aiConfigs).length ? aiConfigs : Object.fromEntries(
+    punishmentTypes.filter(pt => pt.ordinal >= 6).map(pt => [String(pt.ordinal), {
+      id: String(pt.ordinal), name: pt.name, aiDescription: pt.staffDescription || '', enabled: true
+    }])
+  );
+
   const togglePunishmentForAI = (ordinal: number, name: string, defaultDesc?: string) => {
     const key = String(ordinal);
-    setAiConfigs((prev) => {
-      const existing = prev[key];
-      if (existing) {
-        return {
-          ...prev,
-          [key]: { ...existing, enabled: !existing.enabled },
-        };
-      }
-      return {
-        ...prev,
-        [key]: {
-          id: key,
-          name,
-          aiDescription: defaultDesc || `Apply ${name} when chat/report matches rule criteria.`,
-          enabled: true,
-        },
-      };
-    });
+    const current = rules[key] || { id: key, name, aiDescription: defaultDesc || '', enabled: false };
+    setAiConfigs({ ...rules, [key]: { ...current, enabled: !current.enabled } });
   };
 
   return (
@@ -205,7 +195,7 @@ export function AISettingsTab() {
               <h3 className="text-sm font-semibold text-white">
                 AI Moderation Provider & Credentials
               </h3>
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Supports Google Gemini or any OpenAI-compatible endpoint (OpenRouter, vLLM, Ollama, LiteLLM).
               </p>
             </div>
@@ -273,7 +263,7 @@ export function AISettingsTab() {
         <div>
           <label className="block text-xs text-[#98a0b3] mb-1.5">API Key</label>
           <div className="relative">
-            <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
+            <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8993a8]" />
             <input
               type="password"
               autoComplete="off"
@@ -362,7 +352,7 @@ export function AISettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               Automated Triage & Sanction Mapping
             </h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Choose which OrbitalSMP sanctions AI can recommend on incoming /report tickets
             </p>
           </div>
@@ -379,14 +369,14 @@ export function AISettingsTab() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div
-            onClick={() => setEnableAiReview((v) => !v)}
-            className="flex items-center justify-between gap-3 rounded-xl glass-well p-3.5 cursor-pointer hover:bg-white/[0.04] transition-colors"
+
+            className="flex items-center justify-between gap-3 rounded-xl glass-well p-3.5 hover:bg-white/[0.04] transition-colors"
           >
             <div>
               <div className="text-xs font-semibold text-white">
                 Auto-Analyze Incoming Reports
               </div>
-              <div className="text-[11px] text-[#636b7d]">
+              <div className="text-[11px] text-[#8993a8]">
                 Generate AI Verdict briefs automatically on new player reports
               </div>
             </div>
@@ -397,23 +387,9 @@ export function AISettingsTab() {
             />
           </div>
 
-          <div
-            onClick={() => setEnableAutomatedActions((v) => !v)}
-            className="flex items-center justify-between gap-3 rounded-xl glass-well p-3.5 cursor-pointer hover:bg-white/[0.04] transition-colors"
-          >
-            <div>
-              <div className="text-xs font-semibold text-white">
-                High-Confidence Auto-Enforcement
-              </div>
-              <div className="text-[11px] text-[#636b7d]">
-                Allow high-confidence AI verdicts to apply mutes automatically
-              </div>
-            </div>
-            <GlassSwitch
-              checked={enableAutomatedActions}
-              onChange={setEnableAutomatedActions}
-              ariaLabel="High-Confidence Auto-Enforcement"
-            />
+          <div className="rounded-xl glass-well p-3.5">
+            <h4 className="text-xs font-semibold text-white">Staff approval required</h4>
+            <p className="mt-1 text-[11px] text-slate-400">AI can suggest enabled rules below. A moderator reviews the evidence and confirms each punishment in Triage.</p>
           </div>
         </div>
 
@@ -422,7 +398,7 @@ export function AISettingsTab() {
             .filter((pt) => pt.ordinal >= 6)
             .map((pt) => {
               const key = String(pt.ordinal);
-              const cfg = aiConfigs[key];
+              const cfg = rules[key];
               const active = Boolean(cfg?.enabled);
               return (
                 <div
@@ -460,13 +436,13 @@ export function AISettingsTab() {
                       type="text"
                       value={cfg?.aiDescription || ''}
                       onChange={(e) =>
-                        setAiConfigs((prev) => ({
-                          ...prev,
+                        setAiConfigs({
+                          ...rules,
                           [key]: {
-                            ...prev[key],
+                            ...rules[key],
                             aiDescription: e.target.value,
                           },
-                        }))
+                        })
                       }
                       placeholder="When should AI recommend this sanction?"
                       className="w-full h-7 rounded-lg glass-input px-2.5 text-[11px]"

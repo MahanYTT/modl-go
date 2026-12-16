@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 :root {
-  --canvas: #090b10;
+  --canvas: #0c0f14;
   --stage: #0e1118;
   --surface: #12161f;
   --surface-elevated: #161b26;
@@ -70,13 +70,13 @@ kbd {
 .workstation-mesh {
   background-color: var(--canvas);
   background-image:
-    linear-gradient(to bottom, rgba(79, 70, 229, 0.065) 0%, rgba(79, 70, 229, 0.018) 220px, transparent 420px),
-    radial-gradient(ellipse 75% 40% at 50% -10%, rgba(99, 102, 241, 0.11), transparent 70%);
+    linear-gradient(to bottom, rgba(121, 104, 255, 0.045) 0%, rgba(79, 70, 229, 0.018) 220px, transparent 420px),
+    radial-gradient(ellipse 75% 40% at 50% -10%, rgba(139, 120, 255, 0.12), transparent 70%);
 }
 
 /* Tier 1: Calm Top-Level Workspace Stage / Pane (Optical 1px ring + top catchlight, zero muddy shadow) */
 .glass-surface {
-  background: rgba(16, 20, 28, 0.72);
+  background: rgba(18, 22, 31, 0.78);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.07);
@@ -96,7 +96,7 @@ kbd {
 }
 
 .hairline-cell {
-  background-color: #0f131b;
+  background-color: #12161f;
 }
 
 /* Tier 3: Floating Overlays (Modals, Drawers, Cmd+K, GlassSelect Popovers) */
@@ -195,13 +195,13 @@ kbd {
   cursor: not-allowed;
 }
 
-/* Cursor-origin 260% radial liquid wave */
+/* Fill to the corner farthest from the entry or exit point. */
 .candel-btn::before {
   content: "";
   position: absolute;
   left: var(--x, 50%);
   top: var(--y, 50%);
-  width: 260%;
+  width: var(--diameter, 230%);
   aspect-ratio: 1 / 1;
   border-radius: 50%;
   background: var(--btn-fill, #4f46e5);
@@ -209,7 +209,7 @@ kbd {
   transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 0;
   pointer-events: none;
-  will-change: transform;
+
 }
 
 /* Optical inset 1px outline + top specular rim (zero border-bleed seam!) */
@@ -395,4 +395,72 @@ kbd {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.18);
+}
+
+@font-face {
+  font-family: Inter;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
+
+.auth-stage {
+  background:
+    radial-gradient(ellipse at 42% 30%, #6852cc20, transparent 51%),
+    radial-gradient(ellipse at 68% 66%, #be684110, transparent 46%),
+    var(--canvas);
+}
+.auth-stage::before {
+  content: '';
+  position: absolute;
+  width: min(950px, 94vw);
+  aspect-ratio: 2;
+  border-radius: 50%;
+  border: 1px solid #cbbafa12;
+  transform: rotate(-27deg);
+  box-shadow: 0 0 0 85px #aaa4ff02, 0 0 0 86px #aaa4ff07;
+  pointer-events: none;
+}
+main > * { max-width: 1720px; margin-inline: auto; }
+main { scrollbar-gutter: stable; }
+main .glass-surface { min-width: 0; }
+main .hairline-cell { min-width: 0; }
+main .hairline-cell:hover { background-color: #1b2030; }
+main .hairline-cell > div { flex-wrap: wrap; }
+main .hairline-cell > div:nth-child(2) { letter-spacing: -.055em; }
+:is(button,a,[tabindex='0']):focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: -2px;
+}
+[data-overlay]:focus { outline: none; }
+[data-overlay] { overscroll-behavior: contain; }
+[data-leaving] { pointer-events: none; }
+[data-overlay] .overflow-y-auto { overscroll-behavior: contain; }
+.skeleton {
+  background: linear-gradient(100deg, #ffffff08 35%,#ffffff10 48%,#ffffff08 62%) 100% / 240% 100%;
+  animation: shimmer 1.6s ease infinite;
+}
+@keyframes shimmer { to { background-position: -100%; } }
+@media (width < 640px) {
+  [data-overlay] :is(.px-6,.px-5) { padding-inline: 1rem; }
+  [data-overlay] .glass-input { min-width: 0; }
+  main .hairline-cell { padding: .875rem; }
+  main .hairline-cell > div:nth-child(3) { font-size: .64rem; }
+  main .glass-surface { backdrop-filter: none; }
+  .candel-btn { max-width: 100%; }
+  .candel-btn > span { white-space: normal; line-height: 1.1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

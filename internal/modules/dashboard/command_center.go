@@ -441,7 +441,9 @@ func (s *Service) buildUnifiedFeed(ctx context.Context, serverID string, limit i
 
 	// Recent audit logs
 	aRows, err := s.db.QueryContext(ctx,
-		`SELECT id, source, description, level, created_at FROM audit_logs WHERE server_id = ? ORDER BY created_at DESC LIMIT 15`,
+		`SELECT id, source, description, level, created_at FROM audit_logs WHERE server_id = ?
+ AND level!='panel' AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json,'$.action'),'') ELSE '' END != 'punishment.issue'
+ ORDER BY created_at DESC LIMIT 15`,
 		serverID,
 	)
 	if err == nil {

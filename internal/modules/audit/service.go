@@ -20,7 +20,8 @@ import (
 var errCannotRollback = errors.New("this punishment cannot be rolled back")
 
 type Service struct {
-	db *sql.DB
+	onModification func(string, parsedPunishment, int64)
+	db             *sql.DB
 }
 
 func NewService(db *sql.DB) *Service {
@@ -409,7 +410,7 @@ func (s *Service) GetStaffDetails(ctx context.Context, serverID, username, perio
 			Duration:   formatAuditDuration(parsed.DurationMs),
 			Issued:     timestamppb.New(time.UnixMilli(parsed.IssuedAt)),
 			Active:     parsed.isActive(nowMs),
-			RolledBack: parsed.hasModification("ROLLBACK"),
+			RolledBack: (parsed.hasModification("ROLLBACK") || parsed.DataMap["rolledBack"] == true),
 		})
 
 		dayKey := time.UnixMilli(parsed.IssuedAt).UTC().Format("2006-01-02")
@@ -801,7 +802,7 @@ func (s *Service) saveAuditLog(ctx context.Context, serverID, level, source, des
 func (s *Service) applyRollbackToRow(ctx context.Context, serverID string, p parsedPunishment, playerName, reason, performerUsername string, bulk bool, nowMs int64, byOrdinal map[int]punishmentTypeMeta) error {
 	mod := modificationEntry{
 		ID:         httpx.NewID()[:8],
-		Type:       "ROLLBACK",
+		Type:       "MANUAL_PARDON",
 		Date:       nowMs,
 		IssuerName: performerUsername,
 		Reason:     reason,
@@ -810,24 +811,34 @@ func (s *Service) applyRollbackToRow(ctx context.Context, serverID string, p par
 	if p.DataMap == nil {
 		p.DataMap = map[string]any{}
 	}
-	p.DataMap["modifications"] = p.Modifications
+	delete(p.DataMap, "modifications")
+	p.DataMap["_modifications"] = p.Modifications
 	p.DataMap["status"] = "PARDONED"
+	p.DataMap["rolledBack"] = true
 
 	dataBytes, err := json.Marshal(p.DataMap)
 	if err != nil {
 		return err
 	}
 
-	_, err = s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx,
 		`UPDATE punishments
 		 SET pardoned = 1, pardoned_by = ?, pardoned_at = ?, pardon_reason = ?, data_json = ?, updated_at = ?
-		 WHERE id = ? AND server_id = ?`,
-		performerUsername, nowMs, reason, string(dataBytes), nowMs, p.ID, serverID,
+		 WHERE id = ? AND server_id = ? AND data_json=?`,
+		performerUsername, nowMs, reason, string(dataBytes), nowMs, p.ID, serverID, p.DataJSON,
 	)
 	if err != nil {
 		return err
 	}
 
+	if changed, _ := result.RowsAffected(); changed != 1 {
+		return errCannotRollback
+	}
 	typeName := p.typeName(byOrdinal)
 	dispPlayer := playerName
 	if strings.TrimSpace(dispPlayer) == "" {
@@ -841,7 +852,7 @@ func (s *Service) applyRollbackToRow(ctx context.Context, serverID string, p par
 	if pID == "" {
 		pID = p.PlayerUUID
 	}
-	return s.saveAuditLog(ctx, serverID, "moderation", performerUsername, desc, map[string]any{
+	metadata, err := json.Marshal(map[string]any{
 		"punishmentId":   p.ID,
 		"playerId":       pID,
 		"playerName":     playerName,
@@ -850,7 +861,20 @@ func (s *Service) applyRollbackToRow(ctx context.Context, serverID string, p par
 		"punishmentType": typeName,
 		"bulkRollback":   bulk,
 		"canRollback":    false,
-	}, nowMs)
+	})
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,server_id,created_at,level,source,description,metadata_json) VALUES(?,?,?,'moderation',?,?,?)`, httpx.NewID(), serverID, nowMs, performerUsername, desc, string(metadata)); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if s.onModification != nil {
+		s.onModification(serverID, p, nowMs)
+	}
+	return nil
 }
 
 func (s *Service) RollbackPunishment(ctx context.Context, serverID, punishmentOrAuditID, reason, performerUsername string) (bool, error) {
@@ -914,7 +938,7 @@ func (s *Service) RollbackPunishment(ctx context.Context, serverID, punishmentOr
 
 	parsed := parsePunishmentRow(id, playerID, playerUUID, pUsername, typeRaw, typeID, pReason,
 		issuerUUID, issuerName, issuedAt, expiresAt, durationMs, pardoned, notesJSON, evidenceJSON, dataJSON, byName)
-	if parsed.hasModification("ROLLBACK") {
+	if parsed.hasModification("ROLLBACK") || parsed.DataMap["rolledBack"] == true {
 		return false, errCannotRollback
 	}
 	playerName := pUsername
@@ -996,7 +1020,7 @@ func (s *Service) RollbackByStaff(ctx context.Context, serverID, staffUsername s
 
 		parsed := parsePunishmentRow(id, playerID, playerUUID, pUsername, typeRaw, typeID, pReason,
 			issuerUUID, issuerName, issuedAt, expiresAt, durationMs, pardoned, notesJSON, evidenceJSON, dataJSON, byName)
-		if parsed.hasModification("ROLLBACK") {
+		if parsed.hasModification("ROLLBACK") || parsed.DataMap["rolledBack"] == true {
 			continue
 		}
 
@@ -1104,7 +1128,8 @@ func (s *Service) BulkPardonByType(ctx context.Context, serverID string, typeOrd
 		if p.DataMap == nil {
 			p.DataMap = map[string]any{}
 		}
-		p.DataMap["modifications"] = p.Modifications
+		delete(p.DataMap, "modifications")
+		p.DataMap["_modifications"] = p.Modifications
 		p.DataMap["status"] = "PARDONED"
 
 		dataBytes, err := json.Marshal(p.DataMap)
@@ -1125,6 +1150,9 @@ func (s *Service) BulkPardonByType(ctx context.Context, serverID string, typeOrd
 		pID := p.PlayerID
 		if pID == "" {
 			pID = p.PlayerUUID
+		}
+		if s.onModification != nil {
+			s.onModification(serverID, p, nowMs)
 		}
 		_ = s.saveAuditLog(ctx, serverID, "moderation", performerUsername,
 			fmt.Sprintf("Bulk pardon: %s for %s", typeName, t.playerName),
@@ -1224,7 +1252,8 @@ func (s *Service) BulkSetExpirationByType(ctx context.Context, serverID string, 
 		if p.DataMap == nil {
 			p.DataMap = map[string]any{}
 		}
-		p.DataMap["modifications"] = p.Modifications
+		delete(p.DataMap, "modifications")
+		p.DataMap["_modifications"] = p.Modifications
 		p.DataMap["duration"] = effectiveDuration
 
 		dataBytes, err := json.Marshal(p.DataMap)
@@ -1250,6 +1279,9 @@ func (s *Service) BulkSetExpirationByType(ctx context.Context, serverID string, 
 		pID := p.PlayerID
 		if pID == "" {
 			pID = p.PlayerUUID
+		}
+		if s.onModification != nil {
+			s.onModification(serverID, p, nowMs)
 		}
 		_ = s.saveAuditLog(ctx, serverID, "moderation", performerUsername,
 			fmt.Sprintf("Bulk duration change: %s for %s", typeName, t.playerName),

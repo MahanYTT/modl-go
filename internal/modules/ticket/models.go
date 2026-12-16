@@ -37,19 +37,19 @@ const (
 type AppealWorkflowStatus string
 
 const (
-	AppealOpen                    AppealWorkflowStatus = "open"
-	AppealUnderReview             AppealWorkflowStatus = "under_review"
-	AppealPendingPlayerResponse   AppealWorkflowStatus = "pending_player_response"
-	AppealApproved                AppealWorkflowStatus = "approved"
-	AppealRejected                AppealWorkflowStatus = "rejected"
+	AppealOpen                  AppealWorkflowStatus = "open"
+	AppealUnderReview           AppealWorkflowStatus = "under_review"
+	AppealPendingPlayerResponse AppealWorkflowStatus = "pending_player_response"
+	AppealApproved              AppealWorkflowStatus = "approved"
+	AppealRejected              AppealWorkflowStatus = "rejected"
 )
 
 var (
-	nonAlphaNumRe   = regexp.MustCompile(`[^a-z0-9]+`)
-	edgeUnderscore  = regexp.MustCompile(`^_+|_+$`)
-	uuidDashedRe    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	uuidUndashedRe  = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
-	mcUsernameRe    = regexp.MustCompile(`^[a-zA-Z0-9_.]{2,16}$`)
+	nonAlphaNumRe  = regexp.MustCompile(`[^a-z0-9]+`)
+	edgeUnderscore = regexp.MustCompile(`^_+|_+$`)
+	uuidDashedRe   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	uuidUndashedRe = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	mcUsernameRe   = regexp.MustCompile(`^[a-zA-Z0-9_.]{2,16}$`)
 )
 
 func NormalizeAliasKey(v string) string {
@@ -325,6 +325,7 @@ type SuggestedAction struct {
 }
 
 type AIAnalysisResult struct {
+	Context                   []ChatMessage    `json:"context,omitempty"`
 	Analysis                  string           `json:"analysis,omitempty"`
 	Confidence                *float64         `json:"confidence,omitempty"`
 	AnalyzedAtMs              int64            `json:"analyzedAt,omitempty"`

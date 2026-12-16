@@ -26,7 +26,7 @@ export function AppShell() {
     user,
     publicSettings,
     liveKpis,
-    wsConnected,
+    wsConnected, presence, inspector,
     setPaletteOpen,
     openInspector,
     logout,
@@ -54,7 +54,10 @@ export function AppShell() {
     liveKpis?.totalOpenReports ??
     ((liveKpis as any)?.openChatReports ?? 0) +
       ((liveKpis as any)?.openGameReports ?? 0);
-  const onlinePlayers = liveKpis?.onlinePlayers ?? 0;
+  const age = presence?.lastSync ? Math.max(0, Math.floor((presence.now - presence.lastSync) / 1000)) : null;
+  const fresh = age !== null && age <= 180;
+  const onlinePlayers = fresh ? presence!.online : 0;
+  const heartbeat = age === null ? 'No sync' : age < 60 ? age + 's ago' : age < 3600 ? Math.floor(age/60)+'m ago' : Math.floor(age/3600)+'h ago';
   const serverName = publicSettings?.serverDisplayName || 'OrbitalSMP';
 
   const navItems = [
@@ -120,7 +123,7 @@ export function AppShell() {
   })();
 
   return (
-    <div className="workstation-mesh flex h-screen w-screen overflow-hidden text-[#ededf0]">
+    <div className="workstation-mesh flex h-dvh w-screen overflow-hidden text-[#ededf0]">
       {/* Liner Borderless Matte Sidebar Rail (sits directly on #090b10 canvas with zero outer box clutter) */}
       <aside
         className={`hidden md:flex flex-col shrink-0 border-r border-white/[0.06] bg-[#090b10]/65 transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -128,7 +131,7 @@ export function AppShell() {
         }`}
       >
         {/* Brand Header */}
-        <div className="flex h-12 items-center justify-between gap-2 px-3.5 shrink-0">
+        <div className="flex h-14 items-center justify-between gap-2 px-3.5 shrink-0">
           <button
             type="button"
             onClick={() => navigate('/')}
@@ -142,7 +145,7 @@ export function AppShell() {
                   className="h-5 w-5 rounded object-cover"
                 />
               ) : (
-                <Shield className="h-3.5 w-3.5 text-indigo-300" />
+                <img src="/orbit.svg" alt="" className="size-full p-0.5" />
               )}
             </div>
             {!collapsed && (
@@ -150,7 +153,7 @@ export function AppShell() {
                 <div className="truncate text-[13px] font-semibold tracking-tight text-[#f4f5f7]">
                   {serverName}
                 </div>
-                <div className="truncate font-mono text-[9.5px] tracking-wider text-[#636b7d]">
+                <div className="truncate font-mono text-[9.5px] tracking-wider text-[#8993a8]">
                   ORBITAL CONTROL
                 </div>
               </div>
@@ -161,7 +164,7 @@ export function AppShell() {
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="rounded-md p-1 text-[#636b7d] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
+            className="rounded-md p-1 text-[#8993a8] hover:bg-white/[0.05] hover:text-white transition-colors cursor-pointer"
           >
             {collapsed ? (
               <ChevronRight className="h-3.5 w-3.5" />
@@ -182,7 +185,7 @@ export function AppShell() {
             title="Spotlight Search (Cmd+K / Ctrl+K)"
           >
             <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 text-[#636b7d] shrink-0" />
+              <Search className="h-3.5 w-3.5 text-[#8993a8] shrink-0" />
               {!collapsed && <span>Search…</span>}
             </span>
             {!collapsed && <Kbd>⌘K</Kbd>}
@@ -236,7 +239,7 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => navigate('/portal')}
-              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#636b7d] hover:text-[#c8ceda] hover:bg-white/[0.03] transition-colors cursor-pointer"
+              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#8993a8] hover:text-[#c8ceda] hover:bg-white/[0.03] transition-colors cursor-pointer"
             >
               <span>Appeals & Rules Portal</span>
               <ExternalLink className="h-3 w-3" />
@@ -273,7 +276,7 @@ export function AppShell() {
                   <div className="truncate text-xs font-medium text-[#f4f5f7]">
                     {user?.minecraftUsername || user?.username || 'Staff'}
                   </div>
-                  <div className="truncate text-[10.5px] text-[#636b7d]">
+                  <div className="truncate text-[10.5px] text-[#8993a8]">
                     {user?.role || 'Moderator'}
                   </div>
                 </div>
@@ -284,7 +287,7 @@ export function AppShell() {
                 type="button"
                 onClick={logout}
                 title="Sign out"
-                className="rounded-md p-1 text-[#636b7d] hover:bg-red-500/12 hover:text-red-300 transition-colors cursor-pointer"
+                className="rounded-md p-1 text-[#8993a8] hover:bg-red-500/12 hover:text-red-300 transition-colors cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
@@ -296,8 +299,8 @@ export function AppShell() {
       {/* Main Content Stage */}
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         {/* Compact 48px Top Bar */}
-        <header className="flex h-12 items-center justify-between gap-3 border-b border-white/[0.06] px-4 md:px-6 shrink-0">
-          <h1 className="truncate text-[15px] font-semibold tracking-tight text-[#f4f5f7]">
+        <header className="flex h-14 items-center justify-between gap-3 border-b border-white/[0.06] px-4 md:px-6 shrink-0">
+          <h1 className="truncate text-[15px] sm:text-[17px] font-semibold tracking-tight text-[#f4f5f7]">
             {pageTitle}
           </h1>
 
@@ -315,7 +318,7 @@ export function AppShell() {
                     }`}
                   />
                 </span>
-                <span>{wsConnected ? 'LIVE' : 'SYNC'}</span>
+                <span>{wsConnected ? 'Live' : presence ? 'Polling' : 'Offline'}</span>
               </span>
 
               <span className="h-3 w-px bg-white/[0.08]" />
@@ -324,20 +327,21 @@ export function AppShell() {
                 type="button"
                 onClick={() => navigate('/players?online=true')}
                 className="inline-flex items-center gap-1 text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
-                title="Online Minecraft Players"
+                title={`Last Minecraft sync · ${heartbeat}`}
               >
                 <span className="font-mono font-semibold text-[#f4f5f7] tabular-nums">
-                  {onlinePlayers}
+                  {fresh ? onlinePlayers : ''}
                 </span>
-                <span className="text-[#636b7d]">online</span>
+                <span className="text-[#98a0b3]">{fresh ? 'online' : 'MC'}</span>
+                <span className={fresh ? 'hidden sm:inline text-emerald-300' : 'text-amber-300'}>{fresh ? '· MC ' : ''}{heartbeat}</span>
               </button>
 
-              <span className="h-3 w-px bg-white/[0.08]" />
+              <span className="hidden sm:block h-3 w-px bg-white/[0.08]" />
 
               <button
                 type="button"
                 onClick={() => navigate('/tickets')}
-                className="inline-flex items-center gap-1 text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1 text-[#98a0b3] hover:text-white transition-colors cursor-pointer"
                 title="Open Reports & Tickets"
               >
                 <span
@@ -347,7 +351,7 @@ export function AppShell() {
                 >
                   {openReports}
                 </span>
-                <span className="text-[#636b7d]">open</span>
+                <span className="text-[#8993a8]">open</span>
               </button>
             </div>
 
@@ -363,13 +367,13 @@ export function AppShell() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-4 md:px-6 py-4 pb-20 md:pb-5">
+        <main className="flex-1 overflow-y-auto px-3 sm:px-5 lg:px-7 py-4 pb-20 md:pb-5">
           <Outlet />
         </main>
 
         {/* Mobile Bottom Tab Bar */}
         <nav className="flex md:hidden fixed bottom-0 inset-x-0 z-40 items-center justify-around border-t border-white/[0.08] bg-[#090b10]/92 backdrop-blur-xl py-2 px-2">
-          {navItems.slice(0, 6).map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -377,13 +381,13 @@ export function AppShell() {
                 to={item.to}
                 end={item.end}
                 className={({ isActive }) =>
-                  `flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg text-[10px] ${
-                    isActive ? 'text-white font-semibold' : 'text-[#636b7d]'
+                  `flex flex-col items-center gap-0.5 min-w-0 flex-1 py-1 rounded-lg text-[9px] ${
+                    isActive ? 'text-white font-semibold' : 'text-[#8993a8]'
                   }`
                 }
               >
                 <Icon className="h-4 w-4" />
-                <span>{item.shortLabel}</span>
+                <span className="max-w-full truncate">{item.shortLabel}</span>
               </NavLink>
             );
           })}
@@ -392,7 +396,7 @@ export function AppShell() {
 
       {/* Global Overlays */}
       <CommandPalette />
-      <PlayerInspectorDrawer />
+      <PlayerInspectorDrawer key={inspector.uuid} />
     </div>
   );
 }

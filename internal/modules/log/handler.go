@@ -37,15 +37,15 @@ type TerminalLogEntry struct {
 }
 
 type StreamFilter struct {
-	Kind      string
-	Query     string
-	UseRegex  bool
-	Player    string
-	Server    string
-	FromMs    int64
-	ToMs      int64
-	BeforeMs  int64
-	Limit     int
+	Kind     string
+	Query    string
+	UseRegex bool
+	Player   string
+	Server   string
+	FromMs   int64
+	ToMs     int64
+	BeforeMs int64
+	Limit    int
 }
 
 type Service struct {
@@ -78,7 +78,7 @@ func (s *Service) GetLogs(ctx context.Context, serverID string, limit int) ([]*m
 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, description, level, source, created_at
-		 FROM server_logs
+		 FROM (SELECT id,source,description,level,created_at,server_id FROM server_logs UNION ALL SELECT id,source,description,level,created_at,server_id FROM audit_logs)
 		 WHERE server_id = ?
 		 ORDER BY created_at DESC
 		 LIMIT ?`,
@@ -125,11 +125,12 @@ func (s *Service) StreamTerminalLogs(ctx context.Context, serverID string, f Str
 		re = compiled
 	}
 
-	fetchLim := limit
 	if re != nil {
-		fetchLim = maxStreamLimit * 2
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
 	}
-
+	fetchLim := limit
 	kind := strings.ToLower(strings.TrimSpace(f.Kind))
 	if kind == "" {
 		kind = "all"
@@ -150,14 +151,13 @@ func (s *Service) StreamTerminalLogs(ctx context.Context, serverID string, f Str
 		}
 		entries = append(entries, cmdItems...)
 	}
-	if kind == "audit" || (kind == "all" && strings.TrimSpace(f.Player) == "" && strings.TrimSpace(f.Server) == "") {
-		if kind == "audit" {
-			auditItems, err := s.queryAuditTable(ctx, serverID, f, re, fetchLim)
-			if err != nil {
-				return nil, nil, err
-			}
-			entries = append(entries, auditItems...)
+
+	if kind == "audit" {
+		auditItems, err := s.queryAuditTable(ctx, serverID, f, re, fetchLim)
+		if err != nil {
+			return nil, nil, err
 		}
+		entries = append(entries, auditItems...)
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -187,8 +187,8 @@ func (s *Service) queryPlayerLogTable(
 
 	if p := strings.TrimSpace(f.Player); p != "" {
 		pl := strings.ToLower(p)
-		sb.WriteString(` AND (LOWER(uuid) = ? OR LOWER(username) LIKE ?)`)
-		args = append(args, pl, "%"+pl+"%")
+		sb.WriteString(` AND (LOWER(uuid) = ? OR instr(LOWER(username), ?) > 0)`)
+		args = append(args, pl, pl)
 	}
 	if srv := strings.TrimSpace(f.Server); srv != "" && !strings.EqualFold(srv, "all") {
 		sb.WriteString(` AND LOWER(server_name) = ?`)
@@ -207,12 +207,16 @@ func (s *Service) queryPlayerLogTable(
 		args = append(args, f.BeforeMs)
 	}
 	if !f.UseRegex && strings.TrimSpace(f.Query) != "" {
-		q := "%" + strings.ToLower(strings.TrimSpace(f.Query)) + "%"
-		sb.WriteString(` AND (LOWER(` + col + `) LIKE ? OR LOWER(username) LIKE ?)`)
+		q := strings.ToLower(strings.TrimSpace(f.Query))
+		sb.WriteString(` AND (instr(LOWER(` + col + `), ?) > 0 OR instr(LOWER(username), ?) > 0)`)
 		args = append(args, q, q)
 	}
 	sb.WriteString(` ORDER BY timestamp DESC LIMIT ?`)
-	args = append(args, fetchLim)
+	sqlLimit := fetchLim
+	if re != nil {
+		sqlLimit = -1
+	}
+	args = append(args, sqlLimit)
 
 	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
 	if err != nil {
@@ -234,6 +238,9 @@ func (s *Service) queryPlayerLogTable(
 			continue
 		}
 		out = append(out, item)
+		if len(out) >= fetchLim {
+			break
+		}
 	}
 	return out, rows.Err()
 }
@@ -241,7 +248,11 @@ func (s *Service) queryPlayerLogTable(
 func (s *Service) queryAuditTable(ctx context.Context, serverID string, f StreamFilter, re *regexp.Regexp, fetchLim int) ([]TerminalLogEntry, error) {
 	var sb strings.Builder
 	args := []any{serverID}
-	sb.WriteString(`SELECT id, source, description, level, created_at FROM server_logs WHERE server_id = ?`)
+	sb.WriteString(`SELECT id, source, description, level, created_at FROM (SELECT id,source,description,level,created_at,server_id FROM server_logs UNION ALL SELECT id,source,description,level,created_at,server_id FROM audit_logs) WHERE server_id = ?`)
+	if f.Player != "" {
+		sb.WriteString(` AND instr(lower(source),?)>0`)
+		args = append(args, strings.ToLower(f.Player))
+	}
 	if f.FromMs > 0 {
 		sb.WriteString(` AND created_at >= ?`)
 		args = append(args, f.FromMs)
@@ -255,12 +266,16 @@ func (s *Service) queryAuditTable(ctx context.Context, serverID string, f Stream
 		args = append(args, f.BeforeMs)
 	}
 	if !f.UseRegex && strings.TrimSpace(f.Query) != "" {
-		q := "%" + strings.ToLower(strings.TrimSpace(f.Query)) + "%"
-		sb.WriteString(` AND (LOWER(description) LIKE ? OR LOWER(source) LIKE ?)`)
+		q := strings.ToLower(strings.TrimSpace(f.Query))
+		sb.WriteString(` AND (instr(LOWER(description), ?) > 0 OR instr(LOWER(source), ?) > 0)`)
 		args = append(args, q, q)
 	}
 	sb.WriteString(` ORDER BY created_at DESC LIMIT ?`)
-	args = append(args, fetchLim)
+	sqlLimit := fetchLim
+	if re != nil {
+		sqlLimit = -1
+	}
+	args = append(args, sqlLimit)
 
 	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
 	if err != nil {
@@ -279,11 +294,18 @@ func (s *Service) queryAuditTable(ctx context.Context, serverID string, f Stream
 			continue
 		}
 		out = append(out, item)
+		if len(out) >= fetchLim {
+			break
+		}
 	}
 	return out, rows.Err()
 }
 
-func (s *Service) GetSurroundingContext(ctx context.Context, serverID string, timestampMs int64, serverName string, window int) ([]TerminalLogEntry, error) {
+func (s *Service) GetSurroundingContext(ctx context.Context, serverID string, timestampMs int64, serverName string, window int, anchor ...string) ([]TerminalLogEntry, error) {
+	anchorKind, anchorID := "", ""
+	if len(anchor) == 2 {
+		anchorKind, anchorID = anchor[0], anchor[1]
+	}
 	if window <= 0 {
 		window = 20
 	}
@@ -303,11 +325,15 @@ func (s *Service) GetSurroundingContext(ctx context.Context, serverID string, ti
 		} {
 			q := `SELECT id, uuid, username, ` + spec.col + `, server_name, timestamp FROM ` + spec.table + ` WHERE server_id = ? AND timestamp ` + op + ` ?`
 			args := []any{serverID, timestampMs}
+			if anchorID != "" {
+				q = strings.TrimSuffix(q, "timestamp "+op+" ?") + "(timestamp,id,?) " + op + " (?,?,?)"
+				args = []any{serverID, spec.kind, timestampMs, anchorID, anchorKind}
+			}
 			if serverName != "" && !strings.EqualFold(serverName, "all") {
 				q += ` AND LOWER(server_name) = ?`
 				args = append(args, strings.ToLower(serverName))
 			}
-			q += ` ORDER BY timestamp ` + order + ` LIMIT ?`
+			q += ` ORDER BY timestamp ` + order + `,id ` + order + ` LIMIT ?`
 			args = append(args, lim)
 			rows, err := s.db.QueryContext(ctx, q, args...)
 			if err != nil {
@@ -332,7 +358,7 @@ func (s *Service) GetSurroundingContext(ctx context.Context, serverID string, ti
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(before, func(i, j int) bool { return before[i].Timestamp > before[j].Timestamp })
+	sort.Slice(before, func(i, j int) bool { return logLess(before[j], before[i]) })
 	if len(before) > window+1 {
 		before = before[:window+1]
 	}
@@ -341,7 +367,7 @@ func (s *Service) GetSurroundingContext(ctx context.Context, serverID string, ti
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(after, func(i, j int) bool { return after[i].Timestamp < after[j].Timestamp })
+	sort.Slice(after, func(i, j int) bool { return logLess(after[i], after[j]) })
 	if len(after) > window {
 		after = after[:window]
 	}
@@ -360,7 +386,7 @@ func (s *Service) GetSurroundingContext(ctx context.Context, serverID string, ti
 		if combined[i].Timestamp != combined[j].Timestamp {
 			return combined[i].Timestamp < combined[j].Timestamp
 		}
-		return combined[i].ID < combined[j].ID
+		return logLess(combined[i], combined[j])
 	})
 	return combined, nil
 }
@@ -467,7 +493,7 @@ func (h *Handler) streamLogs(w http.ResponseWriter, r *http.Request) {
 		return v
 	}
 	filter := StreamFilter{
-		Kind:     q.Get("kind"),
+		Kind:     strings.ToLower(strings.TrimSpace(q.Get("kind"))),
 		Query:    q.Get("q"),
 		UseRegex: strings.EqualFold(q.Get("regex"), "true") || q.Get("regex") == "1",
 		Player:   q.Get("player"),
@@ -476,6 +502,10 @@ func (h *Handler) streamLogs(w http.ResponseWriter, r *http.Request) {
 		ToMs:     parseMs("to"),
 		BeforeMs: parseMs("before"),
 		Limit:    httpx.QueryInt(r, "limit", defaultStreamLimit, 1, maxStreamLimit),
+	}
+	if filter.Kind == "audit" && h.perms != nil && !h.perms.IsSuperAdmin(srv, httpx.GetSessionEmail(r)) && !h.perms.HasPermission(r.Context(), srv, h.perms.PanelRoleID(r.Context(), srv, httpx.GetSessionEmail(r)), "admin.audit.view.logs") {
+		httpx.WriteError(w, r, 403, "Audit access required")
+		return
 	}
 	items, servers, err := h.service.StreamTerminalLogs(r.Context(), srv.ID, filter)
 	if err != nil {
@@ -520,7 +550,7 @@ func (h *Handler) getLogContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	window := httpx.QueryInt(r, "window", 20, 1, 100)
-	items, err := h.service.GetSurroundingContext(r.Context(), srv.ID, ts, serverName, window)
+	items, err := h.service.GetSurroundingContext(r.Context(), srv.ID, ts, serverName, window, r.URL.Query().Get("kind"), r.URL.Query().Get("id"))
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load log context")
 		return
@@ -530,4 +560,14 @@ func (h *Handler) getLogContext(w http.ResponseWriter, r *http.Request) {
 		"timestamp": ts,
 		"window":    window,
 	})
+}
+
+func logLess(a, b TerminalLogEntry) bool {
+	if a.Timestamp != b.Timestamp {
+		return a.Timestamp < b.Timestamp
+	}
+	if a.ID != b.ID {
+		return a.ID < b.ID
+	}
+	return a.Kind < b.Kind
 }

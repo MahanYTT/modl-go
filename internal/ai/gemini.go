@@ -5,9 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -38,7 +40,7 @@ func NewClient(cfg *config.Config, db ...*sql.DB) *Client {
 	return &Client{
 		cfg:        cfg,
 		db:         sqlDB,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: &http.Client{Timeout: 18 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -82,7 +84,7 @@ func (c *Client) ResolveCredentials(ctx context.Context, serverID string) (creds
 	if strings.TrimSpace(creds.Provider) == "" {
 		creds.Provider = "gemini"
 	}
-	if strings.TrimSpace(creds.APIKey) == "" && c != nil && c.cfg != nil && strings.TrimSpace(c.cfg.GeminiAPIKey) != "" {
+	if creds.Provider == "gemini" && creds.BaseURL == "" && strings.TrimSpace(creds.APIKey) == "" && c != nil && c.cfg != nil && strings.TrimSpace(c.cfg.GeminiAPIKey) != "" {
 		creds.APIKey = strings.TrimSpace(c.cfg.GeminiAPIKey)
 		source = "env"
 	}
@@ -141,6 +143,9 @@ func (c *Client) GenerateWithCredentials(ctx context.Context, creds Credentials,
 	if provider == "openai" {
 		return c.generateOpenAI(ctx, creds, systemPrompt, userPrompt)
 	}
+	if provider != "gemini" {
+		return "", fmt.Errorf("unknown AI provider")
+	}
 	return c.generateGemini(ctx, creds, systemPrompt, userPrompt)
 }
 
@@ -153,7 +158,7 @@ func (c *Client) generateGemini(ctx context.Context, creds Credentials, systemPr
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com"
 	}
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", base, model, strings.TrimSpace(creds.APIKey))
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", strings.TrimSuffix(base, "/v1beta"), url.PathEscape(strings.TrimPrefix(model, "models/")))
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
@@ -172,19 +177,15 @@ func (c *Client) generateGemini(ctx context.Context, creds Credentials, systemPr
 		}
 	}
 	b, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("x-goog-api-key", strings.TrimSpace(creds.APIKey))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
+	raw, err := c.complete(req, "Gemini")
 	if err != nil {
 		return "", err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("gemini error %d: %s", resp.StatusCode, string(raw))
 	}
 	var out struct {
 		Candidates []struct {
@@ -201,7 +202,14 @@ func (c *Client) generateGemini(ctx context.Context, creds Credentials, systemPr
 	if len(out.Candidates) == 0 || len(out.Candidates[0].Content.Parts) == 0 {
 		return "", fmt.Errorf("empty gemini response")
 	}
-	return out.Candidates[0].Content.Parts[0].Text, nil
+	var result strings.Builder
+	for _, part := range out.Candidates[0].Content.Parts {
+		result.WriteString(part.Text)
+	}
+	if strings.TrimSpace(result.String()) == "" {
+		return "", fmt.Errorf("empty Gemini response")
+	}
+	return result.String(), nil
 }
 
 func (c *Client) generateOpenAI(ctx context.Context, creds Credentials, systemPrompt, userPrompt string) (string, error) {
@@ -237,14 +245,9 @@ func (c *Client) generateOpenAI(ctx context.Context, creds Credentials, systemPr
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(creds.APIKey))
-	resp, err := c.httpClient.Do(req)
+	raw, err := c.complete(req, "OpenAI-compatible")
 	if err != nil {
 		return "", err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("openai-compatible error %d: %s", resp.StatusCode, string(raw))
 	}
 	var out struct {
 		Choices []struct {
@@ -260,4 +263,28 @@ func (c *Client) generateOpenAI(ctx context.Context, creds Credentials, systemPr
 		return "", fmt.Errorf("empty openai-compatible response")
 	}
 	return out.Choices[0].Message.Content, nil
+}
+
+func (c *Client) complete(req *http.Request, provider string) ([]byte, error) {
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s timed out", provider)
+		}
+		return nil, fmt.Errorf("%s unreachable, check the base URL and network", provider)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		hint := http.StatusText(resp.StatusCode)
+		switch resp.StatusCode {
+		case 401, 403:
+			hint = "check key and model access"
+		case 400, 404:
+			hint = "check model, request and base URL"
+		case 429:
+			hint = "rate or quota limit"
+		}
+		return nil, fmt.Errorf("%s HTTP %d (%s)", provider, resp.StatusCode, hint)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 }

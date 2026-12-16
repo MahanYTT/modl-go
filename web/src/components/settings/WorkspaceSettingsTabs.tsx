@@ -72,14 +72,14 @@ export function TicketsSettingsTab() {
     apiFetch<any>('/v1/panel/settings/ticket-labels')
       .then((r) => {
         setLabels(r?.data?.labels || r?.labels || []);
-        if (r?.meta?.version) setLabelsVer(Number(r.meta.version));
+        if (r?._meta?.version) setLabelsVer(Number(r._meta.version));
       })
       .catch(() => {});
 
     apiFetch<any>('/v1/panel/settings/quick-responses')
       .then((r) => {
         setCategories(r?.data?.categories || r?.categories || []);
-        if (r?.meta?.version) setQrVer(Number(r.meta.version));
+        if (r?._meta?.version) setQrVer(Number(r._meta.version));
       })
       .catch(() => {});
   }, []);
@@ -91,7 +91,7 @@ export function TicketsSettingsTab() {
         body: { expectedVersion: labelsVer, labels: next },
       });
       setLabels(next);
-      if (res?.meta?.version) setLabelsVer(Number(res.meta.version));
+      if (res?._meta?.version) setLabelsVer(Number(res._meta.version));
       toast({ title: 'Ticket labels saved' });
     } catch (err: any) {
       toast({ title: 'Label save failed', description: err?.message, tone: 'error' });
@@ -105,7 +105,7 @@ export function TicketsSettingsTab() {
         body: { expectedVersion: qrVer, categories: next },
       });
       setCategories(next);
-      if (res?.meta?.version) setQrVer(Number(res.meta.version));
+      if (res?._meta?.version) setQrVer(Number(res._meta.version));
       toast({ title: 'Quick responses saved' });
     } catch (err: any) {
       toast({ title: 'Save failed', description: err?.message, tone: 'error' });
@@ -170,7 +170,7 @@ export function TicketsSettingsTab() {
           <Tag className="h-4 w-4 text-indigo-400" />
           <div>
             <h3 className="text-sm font-semibold text-white">Ticket & Triage Labels</h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Color-coded labels available for 1-click tagging inside Tickets
             </p>
           </div>
@@ -190,7 +190,7 @@ export function TicketsSettingsTab() {
               <button
                 type="button"
                 onClick={() => saveLabels(labels.filter((x) => x.id !== l.id))}
-                className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                className="text-[#8993a8] hover:text-red-400 cursor-pointer"
                 aria-label={`Remove label ${l.name}`}
               >
                 <Trash2 className="h-3 w-3" />
@@ -198,7 +198,7 @@ export function TicketsSettingsTab() {
             </div>
           ))}
           {labels.length === 0 && (
-            <span className="text-xs text-[#636b7d]">No labels created yet.</span>
+            <span className="text-xs text-[#8993a8]">No labels created yet.</span>
           )}
         </div>
 
@@ -273,7 +273,7 @@ export function TicketsSettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               1-Click Quick Response Macros
             </h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Instant canned replies & auto-close macros shown in the ticket composer bar
             </p>
           </div>
@@ -305,7 +305,7 @@ export function TicketsSettingsTab() {
                       })),
                     )
                   }
-                  className="text-[#636b7d] hover:text-red-400 cursor-pointer shrink-0"
+                  className="text-[#8993a8] hover:text-red-400 cursor-pointer shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -437,7 +437,7 @@ export function WebhooksSettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               Discord Staff Notifications Webhook
             </h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Stream real-time embeds for incoming /report tickets, sanctions, and audit events
             </p>
           </div>
@@ -682,7 +682,7 @@ export function KnowledgebaseSettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               Public Rules & Knowledgebase Articles
             </h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Published articles appear automatically on the /portal Rules & Guides tab
             </p>
           </div>
@@ -748,7 +748,7 @@ export function KnowledgebaseSettingsTab() {
                         method: 'DELETE',
                       }).then(loadKb)
                     }
-                    className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                    className="text-[#8993a8] hover:text-red-400 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -767,7 +767,7 @@ export function KnowledgebaseSettingsTab() {
                           { method: 'DELETE' },
                         ).then(loadKb)
                       }
-                      className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                      className="text-[#8993a8] hover:text-red-400 cursor-pointer"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -785,7 +785,7 @@ export function KnowledgebaseSettingsTab() {
           <h3 className="text-sm font-semibold text-white">
             Public Portal Quick-Link Cards
           </h3>
-          <p className="text-xs text-[#636b7d]">
+          <p className="text-xs text-[#8993a8]">
             Highlight Discord, Store, Wiki, or Appeal Guidelines at the top of /portal
           </p>
         </div>
@@ -860,7 +860,7 @@ export function KnowledgebaseSettingsTab() {
               >
                 <div className="min-w-0">
                   <div className="font-semibold text-white truncate">{c.title}</div>
-                  <div className="font-mono text-[10.5px] text-[#636b7d] truncate">
+                  <div className="font-mono text-[10.5px] text-[#8993a8] truncate">
                     {c.actionUrl}
                   </div>
                 </div>
@@ -871,7 +871,7 @@ export function KnowledgebaseSettingsTab() {
                       method: 'DELETE',
                     }).then(loadHpCards)
                   }
-                  className="text-[#636b7d] hover:text-red-400 cursor-pointer shrink-0"
+                  className="text-[#8993a8] hover:text-red-400 cursor-pointer shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -889,7 +889,7 @@ export function KnowledgebaseSettingsTab() {
             <h3 className="text-sm font-semibold text-white">
               LiteBans Historical Data Migration
             </h3>
-            <p className="text-xs text-[#636b7d]">
+            <p className="text-xs text-[#8993a8]">
               Import existing bans, mutes, warnings, and IP histories directly from LiteBans via the companion server plugin
             </p>
             {migStatus?.currentMigration && (
@@ -938,7 +938,7 @@ export function ServerConnectionTab() {
         const d = r?.data || r;
         if (d?.serverDisplayName) setDisplayName(d.serverDisplayName);
         if (d?.defaultLanguage) setDefaultLang(d.defaultLanguage);
-        if (r?.meta?.version) setGenVer(Number(r.meta.version));
+        if (r?._meta?.version) setGenVer(Number(r._meta.version));
       })
       .catch(() => {});
 
@@ -965,7 +965,7 @@ export function ServerConnectionTab() {
           defaultLanguage: defaultLang,
         },
       });
-      if (res?.meta?.version) setGenVer(Number(res.meta.version));
+      if (res?._meta?.version) setGenVer(Number(res._meta.version));
       await refreshAuth();
       toast({ title: 'Server display settings updated' });
     } catch (err: any) {
@@ -1057,7 +1057,7 @@ export function ServerConnectionTab() {
               <h3 className="text-sm font-semibold text-white">
                 Network Identity & Display
               </h3>
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Displayed across Orbital Control, sign-in screens, and the public appeal portal
               </p>
             </div>
@@ -1105,7 +1105,7 @@ export function ServerConnectionTab() {
               <h3 className="text-sm font-semibold text-white">
                 Minecraft Server Plugin Connection
               </h3>
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Authenticates Purpur, Paper, and Velocity nodes over REST and realtime WebSocket
               </p>
             </div>
@@ -1167,7 +1167,7 @@ export function ServerConnectionTab() {
         </div>
 
         <div className="rounded-xl border border-white/[0.07] bg-[#07090d] p-3.5 font-mono text-[11px] text-[#98a0b3] space-y-1.5">
-          <div className="text-[10px] uppercase tracking-wider text-[#636b7d]">
+          <div className="text-[10px] uppercase tracking-wider text-[#8993a8]">
             Server Plugin Configuration (config.yml)
           </div>
           <pre className="overflow-x-auto text-indigo-200">{`api-key: "${showKey && revealedKey ? revealedKey : '<PASTE_API_KEY>'}"
@@ -1185,7 +1185,7 @@ realtime-enabled: true`}</pre>
               <h3 className="text-sm font-semibold text-white">
                 Self-Hosted Panel Domain
               </h3>
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Configure your reverse-proxy or Cloudflare hostname for public appeal links
               </p>
             </div>
@@ -1329,7 +1329,7 @@ export function AccountSecurityTab() {
                 </h3>
                 <StatusPill tone="indigo">{user?.role}</StatusPill>
               </div>
-              <div className="font-mono text-xs text-[#636b7d]">{user?.email}</div>
+              <div className="font-mono text-xs text-[#8993a8]">{user?.email}</div>
               {user?.minecraftUsername && (
                 <div className="mt-0.5 font-mono text-[11px] text-emerald-400">
                   Linked MC: {user.minecraftUsername}
@@ -1453,7 +1453,7 @@ export function AccountSecurityTab() {
               >
                 <div>
                   <div className="font-medium text-white">{pk.name}</div>
-                  <div className="font-mono text-[10.5px] text-[#636b7d]">
+                  <div className="font-mono text-[10.5px] text-[#8993a8]">
                     Added {formatTimestamp(pk.createdAt)}
                   </div>
                 </div>
@@ -1464,14 +1464,14 @@ export function AccountSecurityTab() {
                       method: 'DELETE',
                     }).then(loadSecurity)
                   }
-                  className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                  className="text-[#8993a8] hover:text-red-400 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
             ))}
             {passkeys.length === 0 && (
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Register a Touch ID, Windows Hello, or YubiKey passkey for instant 1-tap sign-in.
               </p>
             )}
@@ -1512,7 +1512,7 @@ export function AccountSecurityTab() {
                   </span>
                   {s.isCurrent && <StatusPill tone="emerald">Current</StatusPill>}
                 </div>
-                <div className="font-mono text-[10.5px] text-[#636b7d] tabular-nums">
+                <div className="font-mono text-[10.5px] text-[#8993a8] tabular-nums">
                   IP: {s.ipAddress || 'local'} · {formatTimestamp(s.createdAt)}
                 </div>
               </div>
@@ -1525,7 +1525,7 @@ export function AccountSecurityTab() {
                       { method: 'DELETE' },
                     ).then(loadSecurity)
                   }
-                  className="text-[#636b7d] hover:text-red-400 cursor-pointer"
+                  className="text-[#8993a8] hover:text-red-400 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

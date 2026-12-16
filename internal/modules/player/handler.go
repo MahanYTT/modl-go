@@ -52,7 +52,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Post("/", h.panelCreatePlayer)
 			r.Get("/punishments/search", h.panelSearchPunishments)
 			r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
-		r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
+			r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
 			r.Get("/punishments/{punishmentId}", h.panelGetPunishmentByID)
 			r.Get("/punishments/{punishmentId}/linked-bans", h.panelGetLinkedBans)
 			r.Get("/{uuid}", h.panelGetPlayer)
@@ -62,6 +62,8 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Post("/{uuid}/punishments/{punishmentId}/modifications", h.panelAddModification)
 			r.Get("/{uuid}/punishments/active", h.panelGetActivePunishments)
 			r.Get("/{uuid}/punishments/preview", h.panelPreviewPunishment)
+			r.Get("/{uuid}/review", h.panelReview)
+			r.Get("/{uuid}/replays", h.panelReplays)
 			r.Post("/{uuid}/punishments/{punishmentId}/notes", h.panelAddPunishmentNote)
 			r.Post("/{uuid}/punishments/{punishmentId}/evidence", h.panelAddEvidence)
 			r.Post("/{uuid}/punishments/{punishmentId}/tickets", h.panelModifyPunishmentTickets)
@@ -74,6 +76,8 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		r.Use(httpx.RequirePanelPolicy(h.perms, models.AccessPolicy{Rule: models.RulePlayerAccess}))
 		r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
 		r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
+		r.Get("/replays", h.panelReplays)
+		r.Get("/replays/{id}", h.panelReplays)
 	})
 }
 
@@ -263,7 +267,8 @@ func (h *Handler) panelAddNote(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, derefStr(req.IssuerName), derefStr(req.IssuerId))
+	actorID, actor := h.panelActor(r)
+	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, actor, actorID)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Player not found")
 		return
@@ -350,6 +355,29 @@ func (h *Handler) panelCreatePunishment(w http.ResponseWriter, r *http.Request) 
 		Reason:            derefStr(req.Reason),
 		Duration:          req.Duration,
 	}
+	if len(req.AttachedTicketIds) > 0 && !h.perms.IsSuperAdmin(srv, email) && !h.perms.HasPermission(r.Context(), srv, h.perms.PanelRoleID(r.Context(), srv, email), "ticket.close.all") {
+		httpx.WriteError(w, r, 403, "Ticket closure permission required")
+		return
+	}
+	// Attribute panel actions to the authenticated session, including embedded evidence.
+	input.IssuerID, input.IssuerName = h.panelActor(r)
+	for i := range input.Evidence {
+		input.Evidence[i].IssuerName = input.IssuerName
+		input.Evidence[i].IssuerID = input.IssuerID
+	}
+	for i := range input.Notes {
+		input.Notes[i].IssuerName = input.IssuerName
+		input.Notes[i].IssuerID = input.IssuerID
+	}
+	for _, key := range []string{PunishmentKeyAIGenerated, PunishmentKeyBanLinkedAccounts, PunishmentKeyLinkedBanID, PunishmentKeyKickSameIP} {
+		delete(input.Data, key)
+	}
+	if ids, ok := input.Data["cascade"].([]any); ok {
+		for _, id := range ids {
+			v, _ := id.(string)
+			input.Cascade = append(input.Cascade, v)
+		}
+	}
 	_, statusCode, msg := h.svc.CreatePunishment(r.Context(), srv, norm, input, false)
 	if statusCode != 200 {
 		httpx.WriteError(w, r, statusCode, msg)
@@ -371,10 +399,15 @@ func (h *Handler) panelAddModification(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !IsPardonModType(req.Type) && !IsDurationChangeModType(req.Type) {
+		httpx.WriteError(w, r, 400, "Invalid modification")
+		return
+	}
+	actorID, actorName := h.panelActor(r)
 	_, statusCode, msg := h.svc.AddModification(r.Context(), srv, norm, punishmentID, AddModificationInput{
 		Type:              req.Type,
-		IssuerName:        derefStr(req.IssuerName),
-		IssuerID:          derefStr(req.IssuerId),
+		IssuerName:        actorName,
+		IssuerID:          actorID,
 		EffectiveDuration: req.EffectiveDuration,
 		Reason:            derefStr(req.Reason),
 		AppealTicketID:    derefStr(req.AppealTicketId),
@@ -469,7 +502,8 @@ func (h *Handler) panelAddPunishmentNote(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	res := h.svc.AddPunishmentNote(r.Context(), srv, norm, pid, req.Text, derefStr(req.IssuerName), derefStr(req.IssuerId))
+	actorID, actor := h.panelActor(r)
+	res := h.svc.AddPunishmentNote(r.Context(), srv, norm, pid, req.Text, actor, actorID)
 	if res.HTTPStatus != 200 {
 		httpx.WriteError(w, r, res.HTTPStatus, res.Message)
 		return
@@ -490,11 +524,16 @@ func (h *Handler) panelAddEvidence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	if strings.TrimSpace(req.GetText()) == "" && strings.TrimSpace(req.GetUrl()) == "" {
+		httpx.WriteError(w, r, 400, "Enter a note or evidence URL")
+		return
+	}
+	actorID, actor := h.panelActor(r)
 	res := h.svc.AddPunishmentEvidence(r.Context(), srv, norm, pid, AddEvidenceInput{
 		Text:       derefStr(req.Text),
 		Type:       req.Type,
-		IssuerName: derefStr(req.IssuerName),
-		IssuerID:   derefStr(req.IssuerId),
+		IssuerName: actor,
+		IssuerID:   actorID,
 		URL:        derefStr(req.Url),
 		FileName:   derefStr(req.FileName),
 		FileType:   derefStr(req.FileType),
@@ -520,12 +559,18 @@ func (h *Handler) panelModifyPunishmentTickets(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	actorID, actor := h.panelActor(r)
+	email := httpx.GetSessionEmail(r)
+	if req.ModifyAssociatedTickets && !h.perms.IsSuperAdmin(srv, email) && !h.perms.HasPermission(r.Context(), srv, h.perms.PanelRoleID(r.Context(), srv, email), "ticket.close.all") {
+		httpx.WriteError(w, r, 403, "Ticket closure permission required")
+		return
+	}
 	res := h.svc.ModifyPunishmentTickets(r.Context(), srv, norm, pid, ModifyTicketsInput{
 		AddTicketIds:            req.AddTicketIds,
 		RemoveTicketIds:         req.RemoveTicketIds,
 		ModifyAssociatedTickets: req.ModifyAssociatedTickets,
-		IssuerName:              req.IssuerName,
-		IssuerID:                req.IssuerId,
+		IssuerName:              actor,
+		IssuerID:                actorID,
 	})
 	if res.HTTPStatus != 200 {
 		httpx.WriteError(w, r, res.HTTPStatus, res.Message)
@@ -1104,12 +1149,12 @@ func (h *Handler) mcGetCommandLogsV1(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) mcSyncV1(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	var req struct {
-		LastSyncTimestamp string                 `json:"lastSyncTimestamp"`
+		LastSyncTimestamp string                  `json:"lastSyncTimestamp"`
 		OnlinePlayers     []SyncOnlinePlayerInput `json:"onlinePlayers"`
-		ServerStatus      *SyncServerStatusInput `json:"serverStatus"`
-		ServerName        string                 `json:"serverName"`
-		ChatLogs          []SyncChatLogInput     `json:"chatLogs"`
-		CommandLogs       []SyncCommandLogInput  `json:"commandLogs"`
+		ServerStatus      *SyncServerStatusInput  `json:"serverStatus"`
+		ServerName        string                  `json:"serverName"`
+		ChatLogs          []SyncChatLogInput      `json:"chatLogs"`
+		CommandLogs       []SyncCommandLogInput   `json:"commandLogs"`
 	}
 	if err := httpx.ReadJSON(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
@@ -1674,7 +1719,8 @@ func (h *Handler) mcCreateNoteV3(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, derefStr(req.IssuerName), derefStr(req.IssuerId))
+	actorID, actor := h.panelActor(r)
+	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, actor, actorID)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteProto(w, r, http.StatusNotFound, &modlv1.PlayerNoteCreateResponse{Status: 404, Success: false, Message: "Player not found"})
 		return

@@ -166,7 +166,7 @@ export function PlayersPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8993a8]" />
             <input
               type="text"
               value={search}
@@ -219,7 +219,7 @@ export function PlayersPage() {
       {/* PLAYERS DIRECTORY TABLE */}
       <GlassPanel className="overflow-hidden">
         {loading && players.length === 0 ? (
-          <div className="py-16 text-center text-xs text-[#636b7d]">
+          <div className="py-16 text-center text-xs text-[#8993a8]">
             Loading player records…
           </div>
         ) : players.length === 0 ? (
@@ -242,7 +242,7 @@ export function PlayersPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-white/[0.065] text-[11px] font-medium uppercase tracking-[0.05em] text-[#636b7d]">
+                <tr className="border-b border-white/[0.065] text-[11px] font-medium uppercase tracking-[0.05em] text-[#8993a8]">
                   <th className="py-2.5 pl-5 pr-3">Player</th>
                   <th className="py-2.5 px-3">Server</th>
                   <th className="py-2.5 px-3">Standing</th>
@@ -285,7 +285,7 @@ export function PlayersPage() {
                                 <StatusPill tone="amber">Muted</StatusPill>
                               )}
                             </div>
-                            <div className="font-mono text-[10.5px] text-[#636b7d]">
+                            <div className="font-mono text-[10.5px] text-[#8993a8]">
                               {shortUuid(pl.uuid)}
                             </div>
                           </div>
@@ -300,7 +300,7 @@ export function PlayersPage() {
                             <span>{pl.lastServer || 'survival'}</span>
                           </span>
                         ) : (
-                          <span className="text-[#636b7d]">
+                          <span className="text-[#8993a8]">
                             {pl.lastServer ? `Offline · ${pl.lastServer}` : 'Offline'}
                           </span>
                         )}
@@ -326,7 +326,7 @@ export function PlayersPage() {
                         <div className="flex items-center gap-3 font-mono text-[11px] text-[#98a0b3] tabular-nums">
                           <span className="w-12">{formatPlaytime(pl.totalPlaytimeSeconds)}</span>
                           {pl.country && (
-                            <span className="inline-flex items-center gap-1 text-[#636b7d]">
+                            <span className="inline-flex items-center gap-1 text-[#8993a8]">
                               <Globe className="h-3 w-3" />
                               {pl.country}
                             </span>
@@ -349,7 +349,7 @@ export function PlayersPage() {
                       <td className="py-2.5 px-3 hidden md:table-cell font-mono text-[11px] text-[#98a0b3] tabular-nums">
                         <span>{formatRelativeTime(pl.lastSeen)}</span>
                         {pl.totalPunishments > 0 && (
-                          <span className="ml-2 text-[10.5px] text-[#636b7d]">
+                          <span className="ml-2 text-[10.5px] text-[#8993a8]">
                             · {pl.totalPunishments} sanction(s)
                           </span>
                         )}
@@ -371,7 +371,7 @@ export function PlayersPage() {
                           <button
                             type="button"
                             onClick={() => openInspector(pl.uuid, 'overview')}
-                            className="rounded-lg p-1 text-[#636b7d] group-hover:text-white transition-colors cursor-pointer"
+                            className="rounded-lg p-1 text-[#8993a8] group-hover:text-white transition-colors cursor-pointer"
                             aria-label="Inspect player"
                           >
                             <ChevronRight className="h-4 w-4" />
@@ -387,7 +387,7 @@ export function PlayersPage() {
         )}
 
         {total > 50 && (
-          <div className="flex items-center justify-between border-t border-white/[0.065] px-5 py-2.5 text-xs text-[#636b7d]">
+          <div className="flex items-center justify-between border-t border-white/[0.065] px-5 py-2.5 text-xs text-[#8993a8]">
             <span className="font-mono">
               {(page - 1) * 50 + 1}–{Math.min(page * 50, total)} of {total}
             </span>

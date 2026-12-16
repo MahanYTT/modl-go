@@ -3,6 +3,7 @@ package log
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -107,5 +108,46 @@ func TestGetLogsAndClamp(t *testing.T) {
 	rDeny.ServeHTTP(recDeny, reqDeny)
 	if recDeny.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", recDeny.Code)
+	}
+}
+
+func TestSearchBeyondRecentRowsAndTiedContext(t *testing.T) {
+	database, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	tx, err := database.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 0; i < 2100; i++ {
+		msg := "unrelated"
+		if i == 0 {
+			msg = "one_100%"
+		}
+		if _, err := tx.Exec("INSERT INTO chat_logs(id, server_id, uuid, username, message, timestamp, server_name) VALUES(?, 'srv', 'user', 'Tester', ?, ?, 'World')", fmt.Sprintf("%05d", i), msg, 100+i/60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(database)
+	for _, f := range []StreamFilter{{Kind: "chat", Query: "%"}, {Kind: "chat", Query: "^one_\\d+%$", UseRegex: true}} {
+		entries, _, err := svc.StreamTerminalLogs(t.Context(), "srv", f)
+		if err != nil || len(entries) != 1 || entries[0].ID != "00000" {
+			t.Fatalf("search result count=%d, err=%v", len(entries), err)
+		}
+	}
+	entries, err := svc.GetSurroundingContext(t.Context(), "srv", 110, "World", 20, "chat", "00630")
+	if err != nil || len(entries) != 41 || entries[20].ID != "00630" {
+		t.Fatalf("context count=%d err=%v", len(entries), err)
+	}
+	for i, e := range entries {
+		if e.ID != fmt.Sprintf("%05d", 610+i) {
+			t.Fatalf("unexpected entry %s at offset %d", e.ID, i)
+		}
 	}
 }

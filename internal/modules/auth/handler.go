@@ -38,6 +38,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, mailer *email.Sender, roles *rol
 
 func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
 	r.Get("/capabilities", h.getCapabilities)
+	r.Get("/presence", h.presence)
 	r.Post("/send-email-code", h.sendEmailCode)
 	r.Post("/verify-email-code", h.verifyEmailCode)
 	r.Post("/login-password", h.loginPassword)
@@ -897,4 +898,20 @@ func (h *Handler) webauthnLoginVerify(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, httpx.CreateSessionCookie(h.cfg, sess.ID))
 	_, _ = rand.Read(make([]byte, 1))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "email": matchedEmail})
+}
+
+// presence is safe on the login screen and avoids opening a disabled WebSocket.
+func (h *Handler) presence(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if httpx.GetSession(r) == nil {
+		httpx.WriteJSON(w, 200, map[string]bool{"authenticated": false})
+		return
+	}
+	srv := httpx.GetServer(r)
+	var last, online, permissions, types int64
+	if err := h.db.QueryRowContext(r.Context(), `SELECT coalesce(last_activity_at,0),coalesce(online_player_count,0),coalesce(staff_permissions_updated_at,0),coalesce(punishment_types_updated_at,0) FROM servers WHERE id=?`, srv.ID).Scan(&last, &online, &permissions, &types); err != nil {
+		httpx.WriteError(w, r, 503, "Unable to read server activity")
+		return
+	}
+	httpx.WriteJSON(w, 200, map[string]any{"authenticated": true, "realtime": h.cfg.RealtimeEnabled, "lastSync": last, "online": online, "permissionsVersion": permissions, "typesVersion": types, "now": httpx.NowMs()})
 }

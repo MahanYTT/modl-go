@@ -22,7 +22,7 @@ function WorkstationRouter() {
         <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-indigo-400/30 bg-indigo-500/15 animate-pulse">
           <Shield className="h-5 w-5 text-indigo-300" />
         </div>
-        <span className="font-mono text-xs text-[#6c7486]">
+        <span className="font-mono text-xs text-[#8993a8]">
           Initializing OrbitalSMP…
         </span>
       </div>

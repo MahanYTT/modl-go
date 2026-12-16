@@ -268,16 +268,26 @@ export function StaffRolesSettingsTab() {
     }
   };
 
-  const togglePerm = (permId: string) => {
+  // Mirror the server's prefix grants. Only expand a broad grant when a
+  // moderator explicitly removes one of the permissions it covers.
+  const grants = (ids: string[], id: string) =>
+    ids.some(parent => parent === '*' || id === parent || id.startsWith(parent + '.'));
+
+  const togglePermissions = (ids: string[]) => {
     if (!editingRole) return;
-    const has = editingRole.permissions.includes(permId);
-    const children = permissions
-      .filter((p) => p.parentId === permId)
-      .map((p) => p.id);
-    const next = has
-      ? editingRole.permissions.filter((p) => p !== permId)
-      : Array.from(new Set([...editingRole.permissions, permId, ...children]));
-    setEditingRole({ ...editingRole, permissions: next });
+    const current = editingRole.permissions;
+    const removing = ids.every(id => grants(current, id));
+    const affected = (id: string) => ids.some(key => id === key || id.startsWith(key + '.'));
+    if (!removing) {
+      setEditingRole({ ...editingRole, permissions: [...new Set([...current, ...ids])] });
+      return;
+    }
+    const conflicts = (parent: string) => ids.some(id => grants([parent], id));
+    const next = new Set(current.filter(id => !affected(id) && !conflicts(id)));
+    for (const { id } of permissions) {
+      if (!affected(id) && !conflicts(id) && grants(current, id) && !grants([...next], id)) next.add(id);
+    }
+    setEditingRole({ ...editingRole, permissions: [...next] });
   };
 
   const permCategories = ['punishment', 'ticket', 'staff', 'admin'];
@@ -293,7 +303,7 @@ export function StaffRolesSettingsTab() {
               <h3 className="text-sm font-semibold text-white">
                 Staff Roster & Minecraft Account Linking
               </h3>
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Link staff accounts (including Super Admin) to Minecraft UUIDs for live in-game permission sync
               </p>
             </div>
@@ -312,7 +322,7 @@ export function StaffRolesSettingsTab() {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="border-b border-white/[0.065] text-[11px] font-medium text-[#636b7d]">
+              <tr className="border-b border-white/[0.065] text-[11px] font-medium text-[#8993a8]">
                 <th className="py-2.5 pl-5 pr-3">Staff Member</th>
                 <th className="py-2.5 px-3">Role</th>
                 <th className="py-2.5 px-3">Linked Minecraft</th>
@@ -330,7 +340,7 @@ export function StaffRolesSettingsTab() {
                       <div className="font-semibold text-white">
                         {m.username || m.email.split('@')[0]}
                       </div>
-                      <div className="font-mono text-[11px] text-[#636b7d]">
+                      <div className="font-mono text-[11px] text-[#8993a8]">
                         {m.email}
                       </div>
                     </td>
@@ -362,7 +372,7 @@ export function StaffRolesSettingsTab() {
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[#636b7d]">Not linked</span>
+                        <span className="text-[#8993a8]">Not linked</span>
                       )}
                     </td>
 
@@ -396,7 +406,7 @@ export function StaffRolesSettingsTab() {
                           <button
                             type="button"
                             onClick={() => handleRemoveStaff(m)}
-                            className="rounded-lg p-1.5 text-[#636b7d] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
+                            className="rounded-lg p-1.5 text-[#8993a8] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
                             title="Remove staff member"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -421,7 +431,7 @@ export function StaffRolesSettingsTab() {
               <h3 className="text-sm font-semibold text-white">
                 Roles & Granular Permissions
               </h3>
-              <p className="text-xs text-[#636b7d]">
+              <p className="text-xs text-[#8993a8]">
                 Configure workstation & in-game permissions for Administrators, Moderators, Helpers, and custom ranks
               </p>
             </div>
@@ -446,7 +456,7 @@ export function StaffRolesSettingsTab() {
         </div>
 
         {loading && roles.length === 0 ? (
-          <p className="p-5 text-xs text-[#636b7d]">Loading roles…</p>
+          <p className="p-5 text-xs text-[#8993a8]">Loading roles…</p>
         ) : (
           <div className="hairline-matrix grid grid-cols-1 md:grid-cols-2">
             {roles.map((r) => {
@@ -484,14 +494,14 @@ export function StaffRolesSettingsTab() {
                           <button
                             type="button"
                             onClick={() => handleDeleteRole(r)}
-                            className="rounded p-1 text-[#636b7d] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
+                            className="rounded p-1 text-[#8993a8] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )}
                     </div>
-                    <p className="mt-1 text-xs text-[#636b7d]">{r.description}</p>
+                    <p className="mt-1 text-xs text-[#8993a8]">{r.description}</p>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
@@ -604,7 +614,7 @@ export function StaffRolesSettingsTab() {
       >
         <div className="space-y-3.5 text-xs">
           <div className="relative">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8993a8]" />
             <input
               type="text"
               value={playerQuery}
@@ -616,7 +626,7 @@ export function StaffRolesSettingsTab() {
 
           <div className="max-h-48 overflow-y-auto divide-y divide-white/[0.05] rounded-xl glass-well">
             {playerResults.length === 0 ? (
-              <p className="py-5 px-3 text-center text-[#636b7d]">
+              <p className="py-5 px-3 text-center text-[#8993a8]">
                 No players matched in directory — enter UUID & username manually below.
               </p>
             ) : (
@@ -640,7 +650,7 @@ export function StaffRolesSettingsTab() {
                       <div>
                         <div className="font-semibold text-white">{pl.username}</div>
                         <div
-                          className="font-mono text-[10.5px] text-[#636b7d]"
+                          className="font-mono text-[10.5px] text-[#8993a8]"
                           title={pl.uuid}
                         >
                           {shortUuid(pl.uuid)}
@@ -759,15 +769,7 @@ export function StaffRolesSettingsTab() {
                         type="button"
                         onClick={() => {
                           const ids = catPerms.map((p) => p.id);
-                          const allOn = ids.every((id) =>
-                            editingRole.permissions.includes(id),
-                          );
-                          setEditingRole({
-                            ...editingRole,
-                            permissions: allOn
-                              ? editingRole.permissions.filter((id) => !ids.includes(id))
-                              : Array.from(new Set([...editingRole.permissions, ...ids])),
-                          });
+                          togglePermissions(ids);
                         }}
                         className="text-[11px] text-[#98a0b3] hover:text-white cursor-pointer"
                       >
@@ -777,16 +779,16 @@ export function StaffRolesSettingsTab() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {catPerms.map((perm) => {
-                        const checked = editingRole.permissions.includes(perm.id);
+                        const checked = grants(editingRole.permissions, perm.id);
                         return (
                           <div
                             key={perm.id}
-                            onClick={() => togglePerm(perm.id)}
+                            onClick={() => togglePermissions([perm.id])}
                             className="flex items-start gap-2.5 rounded-lg bg-black/25 p-2.5 cursor-pointer hover:bg-white/[0.04] transition-colors"
                           >
                             <GlassCheckbox
                               checked={checked}
-                              onChange={() => togglePerm(perm.id)}
+                              onChange={() => togglePermissions([perm.id])}
                               className="mt-0.5"
                               ariaLabel={perm.name}
                             />
@@ -794,7 +796,7 @@ export function StaffRolesSettingsTab() {
                               <div className="font-medium text-white truncate">
                                 {perm.name}
                               </div>
-                              <div className="font-mono text-[10px] text-[#636b7d] truncate">
+                              <div className="font-mono text-[10px] text-[#8993a8] truncate">
                                 {perm.id}
                               </div>
                             </div>

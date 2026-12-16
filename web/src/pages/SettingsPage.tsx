@@ -66,10 +66,10 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[196px_1fr] gap-6 animate-panel-in">
+    <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[196px_minmax(0,1fr)] gap-6 animate-panel-in">
       {/* Slim Borderless Desktop Settings Sub-Navigation (Liner Calm Matte Rail) */}
-      <nav aria-label="Settings sections" className="h-fit space-y-0.5">
-        <div className="px-2.5 pb-2 text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#636b7d]">
+      <nav aria-label="Settings sections" className="flex overflow-x-auto lg:block h-fit lg:space-y-0.5 gap-1 pb-1 lg:sticky lg:top-0">
+        <div className="hidden lg:block px-2.5 pb-2 text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#8993a8]">
           Workspace Settings
         </div>
         {SECTIONS.map((sec) => {
@@ -77,10 +77,10 @@ export function SettingsPage() {
           const selected = active === sec.id;
           return (
             <button
-              key={sec.id}
+              key={sec.id} aria-current={selected ? 'page' : undefined}
               type="button"
               onClick={() => selectSection(sec.id)}
-              className={`relative w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
+              className={`relative shrink-0 lg:w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
                 selected
                   ? 'bg-white/[0.065] text-white'
                   : 'text-[#8e96a8] hover:bg-white/[0.03] hover:text-[#e6e9ef]'
@@ -91,7 +91,7 @@ export function SettingsPage() {
               )}
               <Icon
                 className={`h-3.5 w-3.5 shrink-0 ${
-                  selected ? 'text-indigo-300' : 'text-[#636b7d]'
+                  selected ? 'text-indigo-300' : 'text-[#8993a8]'
                 }`}
               />
               <span className="truncate">{sec.label}</span>

@@ -233,12 +233,10 @@ export function PunishmentsPage() {
           },
         },
       );
+      const changed = res.updated ?? 0;
       toast({
-        title:
-          bulkMode === 'pardon'
-            ? `Bulk revoked ${res?.updated ?? selectedItems.length} sanction(s)`
-            : `Updated duration on ${res?.updated ?? selectedItems.length} sanction(s)`,
-        tone: 'success',
+        title: (bulkMode === 'pardon' ? 'Revoked ' : 'Changed duration on ') + changed + ' of ' + selectedItems.length + ' sanctions',
+        tone: changed === selectedItems.length ? 'success' : 'error',
       });
       setBulkMode(null);
       setModReason('');
@@ -330,7 +328,7 @@ export function PunishmentsPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8993a8]" />
             <input
               type="text"
               value={search}
@@ -453,7 +451,7 @@ export function PunishmentsPage() {
         )}
 
         {loading && items.length === 0 ? (
-          <div className="py-16 text-center text-xs text-[#636b7d]">
+          <div className="py-16 text-center text-xs text-[#8993a8]">
             Loading sanctions ledger…
           </div>
         ) : items.length === 0 ? (
@@ -466,7 +464,7 @@ export function PunishmentsPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-white/[0.065] text-[11px] font-medium uppercase tracking-[0.05em] text-[#636b7d]">
+                <tr className="border-b border-white/[0.065] text-[11px] font-medium uppercase tracking-[0.05em] text-[#8993a8]">
                   <th className="py-2.5 pl-5 pr-2 w-9">
                     <GlassCheckbox
                       checked={items.length > 0 && selectedIds.size === items.length}
@@ -534,7 +532,7 @@ export function PunishmentsPage() {
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 font-mono text-[10.5px] text-[#636b7d]">
+                        <div className="mt-0.5 font-mono text-[10.5px] text-[#8993a8]">
                           #{p.id}
                         </div>
                       </td>
@@ -557,7 +555,7 @@ export function PunishmentsPage() {
                             <div className="text-[13px] font-medium text-[#f4f5f7]">
                               {p.playerUsername}
                             </div>
-                            <div className="font-mono text-[10.5px] text-[#636b7d]">
+                            <div className="font-mono text-[10.5px] text-[#8993a8]">
                               {shortUuid(p.playerUuid)}
                             </div>
                           </div>
@@ -570,7 +568,7 @@ export function PunishmentsPage() {
                           <div className="flex items-center gap-2">
                             <StatusPill tone="neutral">Revoked</StatusPill>
                             {p.pardonedBy && (
-                              <span className="font-mono text-[10.5px] text-[#636b7d]">
+                              <span className="font-mono text-[10.5px] text-[#8993a8]">
                                 by {p.pardonedBy}
                               </span>
                             )}
@@ -591,7 +589,7 @@ export function PunishmentsPage() {
                         ) : (
                           <div className="flex items-center gap-2">
                             <StatusPill tone="emerald">Expired</StatusPill>
-                            <span className="font-mono text-[10.5px] text-[#636b7d]">
+                            <span className="font-mono text-[10.5px] text-[#8993a8]">
                               {p.durationFormatted}
                             </span>
                           </div>
@@ -609,7 +607,7 @@ export function PunishmentsPage() {
 
                       <td className="py-2.5 px-3 hidden md:table-cell whitespace-nowrap font-mono text-[11px] text-[#98a0b3]">
                         <div>{p.issuerName}</div>
-                        <div className="text-[10px] text-[#636b7d]">
+                        <div className="text-[10px] text-[#8993a8]">
                           {formatTimestamp(p.issuedAt)}
                         </div>
                       </td>
@@ -643,7 +641,7 @@ export function PunishmentsPage() {
                             </button>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-[#636b7d]">Inspect →</span>
+                          <span className="text-[11px] text-[#8993a8]">Inspect →</span>
                         )}
                       </td>
                     </tr>
@@ -655,7 +653,7 @@ export function PunishmentsPage() {
         )}
 
         {total > 50 && (
-          <div className="flex items-center justify-between border-t border-white/[0.065] px-5 py-2.5 text-xs text-[#636b7d]">
+          <div className="flex items-center justify-between border-t border-white/[0.065] px-5 py-2.5 text-xs text-[#8993a8]">
             <span className="font-mono">
               {(page - 1) * 50 + 1}–{Math.min(page * 50, total)} of {total}
             </span>
@@ -811,27 +809,27 @@ export function PunishmentsPage() {
           <div className="space-y-3.5 text-xs">
             <div className="grid grid-cols-2 hairline-matrix rounded-xl overflow-hidden border border-white/[0.07]">
               <div className="hairline-cell p-3">
-                <div className="text-[#636b7d]">Issued By</div>
+                <div className="text-[#8993a8]">Issued By</div>
                 <div className="mt-0.5 font-semibold text-white">
                   {modalState.item.issuerName}
                 </div>
-                <div className="font-mono text-[10.5px] text-[#636b7d]">
+                <div className="font-mono text-[10.5px] text-[#8993a8]">
                   {formatTimestamp(modalState.item.issuedAt)}
                 </div>
               </div>
               <div className="hairline-cell p-3">
-                <div className="text-[#636b7d]">Duration & Points</div>
+                <div className="text-[#8993a8]">Duration & Points</div>
                 <div className="mt-0.5 font-mono font-semibold text-white">
                   {modalState.item.durationFormatted} · {modalState.item.points} pts
                 </div>
-                <div className="text-[10.5px] text-[#636b7d] capitalize">
+                <div className="text-[10.5px] text-[#8993a8] capitalize">
                   Severity: {modalState.item.severity || 'regular'}
                 </div>
               </div>
             </div>
 
             <div className="rounded-xl glass-well p-3">
-              <div className="text-[#636b7d] mb-1">Reason</div>
+              <div className="text-[#8993a8] mb-1">Reason</div>
               <div className="text-white">{modalState.item.reason}</div>
             </div>
 

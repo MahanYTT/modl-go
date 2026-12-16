@@ -1,3 +1,5 @@
+import { useOverlay, exitOverlay } from '../lib/overlay';
+import { previewStep, useReview } from '../lib/review';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -47,7 +49,7 @@ import {
   GlassSelect,
   SegmentedControl,
 } from './ui/Controls';
-import { EvidenceGallery, EvidenceUploader } from './ui/EvidenceUploader';
+import { EvidenceGallery, EvidenceUploader, type UploadedEvidenceFile } from './ui/EvidenceUploader';
 import { PillButton } from './ui/PillButton';
 import {
   EmptyState,
@@ -115,7 +117,7 @@ export function PlayerInspectorDrawer() {
   const [activeTab, setActiveTab] = useState<InspectorTab>(inspector.tab);
   const [player, setPlayer] = useState<PlayerDetail | null>(null);
   const [loading, setLoading] = useState(false);
-  const [linkedAccounts, setLinkedAccounts] = useState<any[]>([]);
+
   const [scanningLinked, setScanningLinked] = useState(false);
 
   // Scoped logs
@@ -136,6 +138,9 @@ export function PlayerInspectorDrawer() {
   const [severity, setSeverity] = useState<'low' | 'regular' | 'severe'>('regular');
   const [reason, setReason] = useState('');
   const [evidenceText, setEvidenceText] = useState('');
+  const [upload, setUpload] = useState<UploadedEvidenceFile>();
+  const fileInfo = (url: string) => upload && url === (upload.relativeUrl || upload.url)
+    ? { fileName: upload.fileName, fileType: upload.contentType, fileSize: upload.size } : {};
   const [evidenceUrl, setEvidenceUrl] = useState('');
   const [attachTicketId, setAttachTicketId] = useState('');
   const [customVal, setCustomVal] = useState<number>(24);
@@ -143,7 +148,21 @@ export function PlayerInspectorDrawer() {
   const [silent, setSilent] = useState(false);
   const [blockAlts, setBlockAlts] = useState(false);
   const [wipeStats, setWipeStats] = useState(false);
-  const [preview, setPreview] = useState<any | null>(null);
+  const [revision, rescan] = useState(0);
+  const review = useReview(uuid, activeTab === 'punish' ? selectedOrdinal : undefined, realtimeTick + revision);
+  const linkedAccounts = review?.data?.linkedAccounts ?? [];
+  const preview = review?.data?.preview;
+  const [cascade, setCascade] = useState<string[]>([]);
+  const [confirmCascade, setConfirmCascade] = useState(false);
+  const targets = linkedAccounts.filter(alt => cascade.includes(alt.minecraftUuid));
+  const eligible = linkedAccounts.filter(alt => alt.directIps > 0 &&
+    (selectedOrdinal === 1 ? !alt.activeMutes : selectedOrdinal === 2 && !alt.activeBans));
+  useEffect(() => {
+    setCascade([]);
+    setBlockAlts(false);
+    setWipeStats(false);
+    setConfirmCascade(false);
+  }, [selectedOrdinal]);
   const [issuingPunishment, setIssuingPunishment] = useState(false);
 
   // Notes & Name history inputs
@@ -165,6 +184,8 @@ export function PlayerInspectorDrawer() {
 
   useEffect(() => {
     setActiveTab(inspector.tab);
+    setEvidenceText(inspector.evidence ?? '');
+    setSeverity(inspector.severity === 'severe' ? 'severe' : inspector.severity === 'low' ? 'low' : 'regular');
     if (inspector.attachTicketId !== undefined) {
       setAttachTicketId(inspector.attachTicketId || '');
     }
@@ -175,14 +196,7 @@ export function PlayerInspectorDrawer() {
     if (inspector.prefillReason !== undefined) {
       setReason(inspector.prefillReason || '');
     }
-  }, [
-    inspector.uuid,
-    inspector.tab,
-    inspector.attachTicketId,
-    inspector.preselectOrdinal,
-    inspector.prefillReason,
-    punishmentTypes,
-  ]);
+  }, [inspector]);
 
   const loadPlayer = useCallback(async () => {
     if (!uuid) return;
@@ -215,6 +229,8 @@ export function PlayerInspectorDrawer() {
         rawDetail?.data?.lastLogin;
       const detail: PlayerDetail = {
         ...rawDetail,
+        status: { social: rawDetail.social, gameplay: rawDetail.gameplay,
+          socialPoints: rawDetail.socialPoints, gameplayPoints: rawDetail.gameplayPoints },
         username: latestName,
         firstSeen,
         lastSeen,
@@ -226,16 +242,6 @@ export function PlayerInspectorDrawer() {
             : 0),
       };
       setPlayer(detail);
-      apiFetch<any>(`/v1/panel/players/${uuid}/linked`)
-        .then((res) => {
-          const list = Array.isArray(res?.linkedAccounts)
-            ? res.linkedAccounts
-            : Array.isArray(res?.players)
-              ? res.players
-              : [];
-          setLinkedAccounts(list);
-        })
-        .catch(() => setLinkedAccounts([]));
     } catch (err: any) {
       toast({
         title: 'Could not load player profile',
@@ -254,23 +260,6 @@ export function PlayerInspectorDrawer() {
     }
     loadPlayer();
   }, [uuid, realtimeTick, loadPlayer]);
-
-  useEffect(() => {
-    if (!uuid || activeTab !== 'punish') return;
-    let cancelled = false;
-    apiFetch<any>(
-      `/v1/panel/players/${uuid}/punishments/preview?typeOrdinal=${selectedOrdinal}`,
-    )
-      .then((res) => {
-        if (!cancelled) setPreview(res);
-      })
-      .catch(() => {
-        if (!cancelled) setPreview(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [uuid, activeTab, selectedOrdinal, player?.punishments?.length]);
 
   const loadScopedLogs = useCallback(async () => {
     if (!uuid) return;
@@ -313,16 +302,8 @@ export function PlayerInspectorDrawer() {
     }
   }, [uuid, activeTab]);
 
-  useEffect(() => {
-    if (!uuid) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !actionPunishment && !contextEntries) {
-        closeInspector();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [uuid, actionPunishment, contextEntries, closeInspector]);
+  const dismiss = () => exitOverlay(layer.current, closeInspector);
+  const layer = useOverlay<HTMLElement>(!!uuid, dismiss);
 
   const groupedTypes = useMemo(() => {
     const admin = punishmentTypes
@@ -395,6 +376,8 @@ export function PlayerInspectorDrawer() {
       const res = await apiFetch<any>(`/v1/panel/players/${uuid}/find-linked`, {
         method: 'POST',
       });
+      if (res.success === false) throw new Error(res.message || "Linkage scan failed");
+      rescan(v => v + 1);
       await loadPlayer();
       const foundCount =
         typeof res?.linkedAccountsFound === 'number'
@@ -442,6 +425,7 @@ export function PlayerInspectorDrawer() {
         evidenceList.push({
           text: evidenceText.trim() || evidenceUrl.trim(),
           fileUrl: evidenceUrl.trim() || undefined,
+          ...fileInfo(evidenceUrl),
           type: evidenceUrl.trim() ? 'LINK' : 'TEXT',
           issuerName: user?.minecraftUsername || user?.username || user?.email,
           issuerId: user?.id,
@@ -458,11 +442,12 @@ export function PlayerInspectorDrawer() {
         attachedTicketIds: attachTicketId.trim() ? [attachTicketId.trim()] : [],
         data: {
           silent,
+          cascade,
           altBlocking: blockAlts,
           wipeAfterExpiry: wipeStats,
         },
       };
-      if (durationMs !== undefined && durationMs > 0) {
+      if (durationMs !== undefined) {
         payload.duration = String(durationMs);
       }
 
@@ -475,12 +460,16 @@ export function PlayerInspectorDrawer() {
         title: `${selectedType.name} issued to ${player?.username || uuid}`,
         description: attachTicketId
           ? `Linked to ticket #${attachTicketId}`
-          : 'Synced to Minecraft servers in real time',
+          : 'Saved for Minecraft sync',
         tone: 'success',
       });
       setReason('');
+      setCascade([]);
+      setConfirmCascade(false);
+      setAttachTicketId('');
       setEvidenceText('');
       setEvidenceUrl('');
+      rescan(v => v + 1);
       await loadPlayer();
       await refreshLiveKpis();
       setActiveTab('history');
@@ -541,7 +530,8 @@ export function PlayerInspectorDrawer() {
           method: 'POST',
           body: {
             text: modReason.trim() || modEvUrl.trim(),
-            fileUrl: modEvUrl.trim() || undefined,
+            url: modEvUrl.trim() || undefined,
+            ...fileInfo(modEvUrl),
             type: modEvUrl.trim() ? 'LINK' : 'TEXT',
             issuerName: user?.minecraftUsername || user?.username || user?.email,
             issuerId: user?.id,
@@ -552,6 +542,7 @@ export function PlayerInspectorDrawer() {
       setActionPunishment(null);
       setModReason('');
       setModEvUrl('');
+      rescan(v => v + 1);
       await loadPlayer();
       await refreshLiveKpis();
     } catch (err: any) {
@@ -632,7 +623,9 @@ export function PlayerInspectorDrawer() {
     { id: 'names', label: 'Aliases', icon: <FileText className="h-3.5 w-3.5" /> },
   ];
 
-  const sortedPunishments = [...(player?.punishments || [])].sort(
+  const sortedPunishments = (player?.punishments || []).map(p => ({
+    ...p, ...review?.data?.history?.[p.id]
+  })).sort(
     (a, b) => toMs(b.issued) - toMs(a.issued),
   );
   const latestIp =
@@ -642,8 +635,9 @@ export function PlayerInspectorDrawer() {
 
   const effectiveSpecLabel = (() => {
     if (!selectedType) return '';
-    if (selectedType.durations && !selectedType.singleSeverityPunishment) {
-      return formatDurSpec(selectedType.durations?.[severity]?.[currentOffenseTier]);
+    if (selectedType.durations || selectedType.singleSeverityDurations) {
+      const step = previewStep(preview, severity);
+      return step ? step.durationFormatted + ' · ' + step.punishmentType : 'Checking…';
     }
     if (
       selectedType.ordinal === 1 ||
@@ -663,10 +657,10 @@ export function PlayerInspectorDrawer() {
     <div className="fixed inset-0 z-[60] flex justify-end">
       <div
         className="fixed inset-0 bg-black/62 backdrop-blur-[2px]"
-        onClick={closeInspector}
+        onClick={dismiss}
       />
 
-      <aside className="relative z-10 flex h-full w-full max-w-3xl flex-col glass-surface-elevated border-l border-white/[0.09] animate-slide-in-right">
+      <aside ref={layer} tabIndex={-1} data-overlay="60" role="dialog" aria-modal="true" aria-label="Player inspector" className="relative z-10 flex h-full w-full max-w-3xl flex-col glass-surface-elevated border-l border-white/[0.09] animate-slide-in-right">
         {/* Top Player Header */}
         <div className="border-b border-white/[0.075] px-6 pt-5">
           <div className="flex items-start justify-between gap-4">
@@ -734,8 +728,8 @@ export function PlayerInspectorDrawer() {
               )}
               <button
                 type="button"
-                onClick={closeInspector}
-                className="rounded-lg p-1.5 text-[#636b7d] hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
+                onClick={dismiss}
+                className="rounded-lg p-1.5 text-[#8993a8] hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
                 aria-label="Close Inspector"
               >
                 <X className="h-4 w-4" />
@@ -764,7 +758,7 @@ export function PlayerInspectorDrawer() {
                   {t.icon}
                   <span>{t.label}</span>
                   {typeof t.count === 'number' && t.count > 0 && (
-                    <span className="font-mono text-[10.5px] text-[#636b7d] tabular-nums">
+                    <span className="font-mono text-[10.5px] text-[#8993a8] tabular-nums">
                       {t.count}
                     </span>
                   )}
@@ -784,7 +778,7 @@ export function PlayerInspectorDrawer() {
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {loading && !player ? (
-            <div className="py-16 text-center text-xs text-[#636b7d]">
+            <div className="py-16 text-center text-xs text-[#8993a8]">
               Loading player telemetry…
             </div>
           ) : activeTab === 'overview' ? (
@@ -799,14 +793,14 @@ export function PlayerInspectorDrawer() {
                       size={64}
                       body
                     />
-                    <span className="mt-2 font-mono text-[10px] uppercase tracking-wider text-[#636b7d]">
+                    <span className="mt-2 font-mono text-[10px] uppercase tracking-wider text-[#8993a8]">
                       Skin Model
                     </span>
                   </div>
 
                   <div className="hairline-matrix grid grid-cols-2">
                     <div className="hairline-cell p-4">
-                      <div className="text-[11px] font-medium text-[#636b7d]">
+                      <div className="text-[11px] font-medium text-[#8993a8]">
                         Total Playtime
                       </div>
                       <div className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
@@ -815,7 +809,7 @@ export function PlayerInspectorDrawer() {
                             (player?.data as any)?.totalPlaytimeSeconds,
                         )}
                       </div>
-                      <div className="mt-1 text-[11px] text-[#636b7d]">
+                      <div className="mt-1 text-[11px] text-[#8993a8]">
                         Last server:{' '}
                         <span className="text-[#98a0b3]">
                           {player?.lastServer || (player?.data as any)?.lastServer || 'lobby'}
@@ -824,17 +818,17 @@ export function PlayerInspectorDrawer() {
                     </div>
 
                     <div className="hairline-cell p-4">
-                      <div className="text-[11px] font-medium text-[#636b7d]">Last Seen</div>
+                      <div className="text-[11px] font-medium text-[#8993a8]">Last Seen</div>
                       <div className="mt-1 font-mono text-base font-semibold text-white tabular-nums">
                         {formatRelativeTime(player?.lastSeen || player?.lastLogin)}
                       </div>
-                      <div className="mt-1 font-mono text-[10.5px] text-[#636b7d]">
+                      <div className="mt-1 font-mono text-[10.5px] text-[#8993a8]">
                         First: {formatTimestamp(player?.firstSeen)}
                       </div>
                     </div>
 
                     <div className="hairline-cell p-4">
-                      <div className="text-[11px] font-medium text-[#636b7d]">
+                      <div className="text-[11px] font-medium text-[#8993a8]">
                         Geo & Network
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
@@ -850,13 +844,13 @@ export function PlayerInspectorDrawer() {
                           </span>
                         )}
                       </div>
-                      <div className="mt-1 truncate font-mono text-[10.5px] text-[#636b7d]">
+                      <div className="mt-1 truncate font-mono text-[10.5px] text-[#8993a8]">
                         {latestIp?.asn || ((player?.data as any)?.asn as string) || 'ASN N/A'}
                       </div>
                     </div>
 
                     <div className="hairline-cell p-4">
-                      <div className="text-[11px] font-medium text-[#636b7d]">
+                      <div className="text-[11px] font-medium text-[#8993a8]">
                         Connection Standing
                       </div>
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -869,7 +863,7 @@ export function PlayerInspectorDrawer() {
                           <StatusPill tone="amber">Hosting ASN</StatusPill>
                         )}
                       </div>
-                      <div className="mt-1.5 font-mono text-[10.5px] text-[#636b7d]">
+                      <div className="mt-1.5 font-mono text-[10.5px] text-[#8993a8]">
                         {player?.ipAddresses?.length || 0} recorded IP(s)
                       </div>
                     </div>
@@ -885,7 +879,7 @@ export function PlayerInspectorDrawer() {
                     <h3 className="text-xs font-semibold text-white">
                       Linked Alt Accounts
                     </h3>
-                    <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                    <span className="font-mono text-[11px] text-[#8993a8] tabular-nums">
                       {linkedAccounts.length || player?.linkedAccounts?.length || 0}
                     </span>
                   </div>
@@ -901,8 +895,8 @@ export function PlayerInspectorDrawer() {
                 </div>
 
                 {linkedAccounts.length === 0 ? (
-                  <p className="px-4 py-3.5 text-xs text-[#636b7d]">
-                    No shared-IP alt accounts linked yet. Run Scan Shared IPs to cross-reference login sessions.
+                  <p className="px-4 py-3.5 text-xs text-[#8993a8]">
+                    {review?.error || (review ? 'No linked accounts. Scan recent logins for shared addresses.' : 'Checking shared addresses…')}
                   </p>
                 ) : (
                   <div className="divide-y divide-white/[0.055]">
@@ -923,17 +917,17 @@ export function PlayerInspectorDrawer() {
                                 {altName}
                               </div>
                               <div
-                                className="font-mono text-[10.5px] text-[#636b7d]"
+                                className="font-mono text-[10.5px] text-[#8993a8]"
                                 title={altUuid}
                               >
-                                {shortUuid(altUuid)}
+                                {alt.sharedIps} shared {alt.sharedIps === 1 ? 'IP' : 'IPs'} · {alt.risk} risk{alt.activeMutes ? " · muted" : ""}
                               </div>
                             </div>
                           </div>
-                          {alt.activeBan ? (
+                          {alt.activeBans > 0 ? (
                             <StatusPill tone="crimson">Active Ban</StatusPill>
                           ) : (
-                            <span className="text-[11px] text-[#636b7d]">Inspect →</span>
+                            <span className="text-[11px] text-[#8993a8]">Inspect →</span>
                           )}
                         </button>
                       );
@@ -968,7 +962,7 @@ export function PlayerInspectorDrawer() {
                             )}
                             {ip.proxy && <StatusPill tone="crimson">Proxy</StatusPill>}
                           </div>
-                          <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                          <span className="font-mono text-[11px] text-[#8993a8] tabular-nums">
                             {Array.isArray(ip.logins) ? `${ip.logins.length} logins` : '1 login'} ·{' '}
                             {formatRelativeTime(ip.firstLogin)}
                           </span>
@@ -1048,7 +1042,7 @@ export function PlayerInspectorDrawer() {
                           <span className="truncate text-xs font-semibold text-white">
                             {pt.name}
                           </span>
-                          <span className="font-mono text-[10px] text-[#636b7d] tabular-nums">
+                          <span className="font-mono text-[10px] text-[#8993a8] tabular-nums">
                             #{pt.ordinal}
                           </span>
                         </div>
@@ -1081,7 +1075,7 @@ export function PlayerInspectorDrawer() {
                         }
                       >
                         {currentOffenseTier === 'first'
-                          ? '1st Offense'
+                          ? 'First tier'
                           : currentOffenseTier === 'medium'
                             ? 'Medium Tier'
                             : 'Habitual Tier'}
@@ -1094,30 +1088,36 @@ export function PlayerInspectorDrawer() {
                     )}
                   </div>
 
+                  <div className="flex flex-wrap gap-2 text-xs text-slate-400" aria-live="polite">
+                    {preview ? <><b className="text-indigo-200">{preview.priorOffenses} prior {preview.priorOffenses === 1 ? 'offense' : 'offenses'} of this type</b>
+                      {preview.queued > 0 && <span>{preview.queued} queued</span>}
+                      <span>· Excludes pardons and rollbacks</span></> : review?.error || 'Checking history…'}
+                  </div>
+                  {linkedAccounts.some(a => a.activeBans > 0) && <p className="text-xs text-red-300">Banned linked accounts · {linkedAccounts.filter(a => a.activeBans).map(a => a.username).join(', ')}</p>}
                   {selectedType.durations && !selectedType.singleSeverityPunishment ? (
                     <div className="space-y-1.5">
-                      <div className="grid grid-cols-4 gap-2 text-[10.5px] font-mono text-[#636b7d] px-2.5">
+                      <div className="grid grid-cols-4 gap-2 text-[10.5px] font-mono text-[#8993a8] px-2.5">
                         <span>Severity</span>
                         <span
                           className={
                             currentOffenseTier === 'first' ? 'text-emerald-300 font-semibold' : ''
                           }
                         >
-                          1st Offense
+                          First tier
                         </span>
                         <span
                           className={
                             currentOffenseTier === 'medium' ? 'text-amber-300 font-semibold' : ''
                           }
                         >
-                          2nd / Medium
+                          Medium
                         </span>
                         <span
                           className={
                             currentOffenseTier === 'habitual' ? 'text-red-300 font-semibold' : ''
                           }
                         >
-                          3rd+ / Habitual
+                          Habitual
                         </span>
                       </div>
                       {(['low', 'regular', 'severe'] as const).map((sevKey) => {
@@ -1234,11 +1234,22 @@ export function PlayerInspectorDrawer() {
                       value={evidenceUrl}
                       onChange={setEvidenceUrl}
                       onUploaded={(file) => {
+                  setUpload(file);
                         if (!evidenceText.trim()) setEvidenceText(file.fileName);
                       }}
                     />
                   </div>
 
+                  {eligible.length > 0 && (
+                    <div className="space-y-2 border-t border-white/10 pt-3">
+                      <h4 className="text-xs font-semibold">Include linked accounts</h4>
+                      <p className="text-xs text-slate-400">A shared IP can belong to a household. Review each account before including it.</p>
+                      {eligible.map(alt => <GlassCheckbox key={alt.minecraftUuid}
+                        label={alt.username + ' · ' + alt.sharedIps + (alt.sharedIps === 1 ? ' shared IP · ' : ' shared IPs · ') + alt.risk + ' risk'}
+                        checked={cascade.includes(alt.minecraftUuid)}
+                        onChange={on => setCascade(ids => on ? [...ids, alt.minecraftUuid] : ids.filter(id => id !== alt.minecraftUuid))} />)}
+                    </div>
+                  )}
                   {/* Enforcement Flags */}
                   <div className="flex flex-wrap items-center gap-5 pt-0.5">
                     <GlassCheckbox
@@ -1286,12 +1297,12 @@ export function PlayerInspectorDrawer() {
                           <span className="font-semibold text-sm text-white">
                             {p.typeName || typeMeta?.name || p.type || `Type #${p.typeOrdinal}`}
                           </span>
-                          <span className="font-mono text-[11px] text-[#636b7d]">
+                          <span className="font-mono text-[11px] text-[#8993a8]">
                             #{p.id}
                           </span>
                           {isPardoned ? (
                             <StatusPill tone="neutral">Revoked</StatusPill>
-                          ) : isActive ? (
+                          ) : p.unstarted ? <StatusPill tone="amber">Queued</StatusPill> : isActive ? (
                             <StatusPill tone="crimson" dot pulse>
                               Active · {expMs ? formatCountdown(expMs) : 'Permanent'}
                             </StatusPill>
@@ -1351,14 +1362,14 @@ export function PlayerInspectorDrawer() {
                         {p.reason || (p.data as any)?.reason || 'No reason specified'}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-[#636b7d] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-[#8993a8] tabular-nums">
                         <span>By: {p.issuerName || 'Console'}</span>
                         <span>Issued: {formatTimestamp(p.issued)}</span>
                         <span>
                           Duration:{' '}
                           {formatDurationMs(
                             p.duration ?? (p.data as any)?.duration,
-                            !expMs && p.typeOrdinal !== 0,
+                            !expMs && p.duration == null && p.typeOrdinal !== 0,
                           )}
                         </span>
                       </div>
@@ -1391,7 +1402,7 @@ export function PlayerInspectorDrawer() {
                   ]}
                 />
                 <div className="relative flex-1 min-w-[180px]">
-                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#636b7d]" />
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8993a8]" />
                   <input
                     type="text"
                     value={logSearch}
@@ -1404,9 +1415,9 @@ export function PlayerInspectorDrawer() {
 
               <div className="p-2.5 font-mono text-xs max-h-[58vh] overflow-y-auto space-y-0.5">
                 {logsLoading ? (
-                  <div className="py-10 text-center text-[#636b7d]">Loading logs…</div>
+                  <div className="py-10 text-center text-[#8993a8]">Loading logs…</div>
                 ) : logs.length === 0 ? (
-                  <div className="py-10 text-center text-[#636b7d]">
+                  <div className="py-10 text-center text-[#8993a8]">
                     No chat or command logs recorded for this player.
                   </div>
                 ) : (
@@ -1418,7 +1429,7 @@ export function PlayerInspectorDrawer() {
                       className="w-full flex items-start gap-2.5 rounded-md px-2 py-1 text-left hover:bg-white/[0.045] transition-colors cursor-pointer group"
                       title="Click to inspect ±20 surrounding server messages"
                     >
-                      <span className="text-[#636b7d] shrink-0 tabular-nums">
+                      <span className="text-[#8993a8] shrink-0 tabular-nums">
                         {formatTerminalClock(entry.timestamp)}
                       </span>
                       <span
@@ -1431,7 +1442,7 @@ export function PlayerInspectorDrawer() {
                         {entry.kind === 'command' ? 'CMD' : 'CHAT'}
                       </span>
                       {entry.server && (
-                        <span className="text-[#636b7d] shrink-0">[{entry.server}]</span>
+                        <span className="text-[#8993a8] shrink-0">[{entry.server}]</span>
                       )}
                       <span className="text-[#e6e9ef] break-all flex-1">
                         {entry.kind === 'command' && !String(entry.content).startsWith('/')
@@ -1482,7 +1493,7 @@ export function PlayerInspectorDrawer() {
                     .map((n) => (
                       <div key={n.id} className="p-4">
                         <p className="text-xs text-[#f4f5f7] leading-relaxed">{n.text}</p>
-                        <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] text-[#636b7d] tabular-nums">
+                        <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] text-[#8993a8] tabular-nums">
                           <span>{n.issuerName || 'Staff'}</span>
                           <span>{formatTimestamp(n.date)}</span>
                         </div>
@@ -1529,7 +1540,7 @@ export function PlayerInspectorDrawer() {
                           {t.status}
                         </StatusPill>
                       </div>
-                      <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-[#636b7d]">
+                      <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-[#8993a8]">
                         <span className="uppercase">{t.type}</span>
                         <span>Creator: {t.creatorName || 'Unknown'}</span>
                         {t.reportedPlayer && <span>Reported: {t.reportedPlayer}</span>}
@@ -1548,7 +1559,7 @@ export function PlayerInspectorDrawer() {
                   <h3 className="text-xs font-semibold text-white">
                     Known Username History
                   </h3>
-                  <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                  <span className="font-mono text-[11px] text-[#8993a8] tabular-nums">
                     {player?.usernames?.length || 0}
                   </span>
                 </div>
@@ -1559,7 +1570,7 @@ export function PlayerInspectorDrawer() {
                       className="flex items-center justify-between px-4 py-2.5 text-xs"
                     >
                       <span className="font-mono font-medium text-white">{u.username}</span>
-                      <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                      <span className="font-mono text-[11px] text-[#8993a8] tabular-nums">
                         {formatTimestamp(u.date)}
                       </span>
                     </div>
@@ -1591,12 +1602,12 @@ export function PlayerInspectorDrawer() {
               <GlassPanel className="overflow-hidden">
                 <div className="flex items-center justify-between border-b border-white/[0.065] px-4 py-3">
                   <h3 className="text-xs font-semibold text-white">Attached Replays</h3>
-                  <span className="font-mono text-[11px] text-[#636b7d] tabular-nums">
+                  <span className="font-mono text-[11px] text-[#8993a8] tabular-nums">
                     {replays.length}
                   </span>
                 </div>
                 {replays.length === 0 ? (
-                  <p className="px-4 py-3.5 text-xs text-[#636b7d]">
+                  <p className="px-4 py-3.5 text-xs text-[#8993a8]">
                     No replay captures attached to this player yet.
                   </p>
                 ) : (
@@ -1606,8 +1617,8 @@ export function PlayerInspectorDrawer() {
                         key={rp.id}
                         className="flex items-center justify-between px-4 py-2.5 text-xs"
                       >
-                        <span className="font-mono text-white">{rp.id}</span>
-                        <span className="font-mono text-[#636b7d] tabular-nums">
+                        <a className="truncate text-indigo-300 hover:underline" href={rp.url} target="_blank" rel="noreferrer">{rp.name || rp.id}</a>
+                        <span className="font-mono text-[#8993a8] tabular-nums">
                           {formatTimestamp(rp.createdAt)}
                         </span>
                       </div>
@@ -1625,12 +1636,12 @@ export function PlayerInspectorDrawer() {
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <span className="truncate">{selectedType.name}</span>
-                <span className="text-[#636b7d]">·</span>
+                <span className="text-[#8993a8]">·</span>
                 <span className="font-mono text-amber-300 tabular-nums">
                   {effectiveSpecLabel}
                 </span>
               </div>
-              <div className="truncate text-[11px] text-[#636b7d]">
+              <div className="truncate text-[11px] text-[#8993a8]">
                 Target: <span className="text-[#98a0b3]">{player?.username || shortUuid(uuid)}</span>
                 {silent ? ' · Silent' : ''}
                 {blockAlts ? ' · Alt-IP Block' : ''}
@@ -1642,14 +1653,24 @@ export function PlayerInspectorDrawer() {
               size="md"
               loading={issuingPunishment}
               icon={<Gavel className="h-3.5 w-3.5" />}
-              onClick={handleIssuePunishment}
+              disabled={!preview || !player || cascade.length !== targets.length}
+              onClick={() => cascade.length ? setConfirmCascade(true) : handleIssuePunishment()}
             >
-              Issue {selectedType.name}
+              {cascade.length ? 'Review ' + (targets.length + 1) + ' accounts' : 'Issue ' + selectedType.name}
             </PillButton>
           </div>
         )}
       </aside>
 
+      <Modal open={confirmCascade} onClose={() => setConfirmCascade(false)}
+        title={selectedType?.name + ' · ' + effectiveSpecLabel}
+        subtitle="All listed accounts receive the same duration, reason and evidence. Stat wipes and alt blocking only affect the primary player."
+        footer={<><PillButton onClick={() => setConfirmCascade(false)}>Cancel</PillButton>
+          <PillButton loading={issuingPunishment} disabled={targets.length !== cascade.length || !targets.length}
+            variant="danger" onClick={handleIssuePunishment}>Confirm for {targets.length + 1} accounts</PillButton></>}>
+        <p className="text-sm font-semibold">{player?.username} · Primary</p>
+        {targets.map(alt => <p key={alt.minecraftUuid} className="mt-2 text-sm">{alt.username} · {alt.sharedIps} shared {alt.sharedIps === 1 ? 'IP' : 'IPs'}</p>)}
+      </Modal>
       {/* Inline Punishment Action Modal (Revoke / Duration / Evidence) */}
       <Modal
         open={Boolean(actionPunishment)}
@@ -1717,6 +1738,7 @@ export function PlayerInspectorDrawer() {
                 value={modEvUrl}
                 onChange={setModEvUrl}
                 onUploaded={(file) => {
+                  setUpload(file);
                   if (!modReason.trim()) setModReason(file.fileName);
                 }}
               />
@@ -1759,7 +1781,7 @@ export function PlayerInspectorDrawer() {
                   isPivot ? 'bg-indigo-500/18 border-l-2 border-l-indigo-400' : ''
                 }`}
               >
-                <span className="text-[#636b7d] shrink-0 tabular-nums">
+                <span className="text-[#8993a8] shrink-0 tabular-nums">
                   {formatTerminalClock(c.timestamp)}
                 </span>
                 <span className="font-semibold text-indigo-300 shrink-0">

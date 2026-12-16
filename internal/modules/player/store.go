@@ -217,9 +217,9 @@ func (s *Store) GetWebhookSettings(ctx context.Context, serverID string) *modlv1
 
 func (s *Store) scanPlayerRow(scanner interface{ Scan(...any) error }) (*Player, error) {
 	var (
-		p                             Player
-		usernamesJSON, notesJSON      string
-		ipsJSON, dataJSON             string
+		p                        Player
+		usernamesJSON, notesJSON string
+		ipsJSON, dataJSON        string
 	)
 	err := scanner.Scan(
 		&p.ID, &p.ServerID, &p.MinecraftUUID, &p.CurrentUsername,
@@ -968,13 +968,13 @@ const punishmentSelectCols = `
 
 func scanPunishmentRow(scanner interface{ Scan(...any) error }) (*Punishment, error) {
 	var (
-		pun                              Punishment
-		typeIDStr, reasonCol             string
-		notesJSON, evJSON, dataJSON      string
+		pun                               Punishment
+		typeIDStr, reasonCol              string
+		notesJSON, evJSON, dataJSON       string
 		expiresAt, durationMs, pardonedAt sql.NullInt64
-		pardonedInt, ipBanInt, silentInt int
-		wipeInt, blockAltsInt            int
-		updatedAt                        int64
+		pardonedInt, ipBanInt, silentInt  int
+		wipeInt, blockAltsInt             int
+		updatedAt                         int64
 	)
 	err := scanner.Scan(
 		&pun.ID, &pun.ServerID, &pun.PlayerID, &pun.PlayerUUID, &pun.PlayerUsername,
@@ -1143,6 +1143,11 @@ func (s *Store) buildPunishmentDataEnvelope(p *Punishment) string {
 }
 
 func (s *Store) InsertPunishment(ctx context.Context, p *Punishment) error {
+	return s.insertPunishment(ctx, s.db, p)
+}
+func (s *Store) insertPunishment(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, p *Punishment) error {
 	now := httpx.NowMs()
 	var expiresVal any
 	if p.ExpiresMs != nil {
@@ -1159,7 +1164,7 @@ func (s *Store) InsertPunishment(ctx context.Context, p *Punishment) error {
 		pardonedAtVal = *p.PardonedAtMs
 	}
 	reason := p.DataString(PunishmentKeyReason)
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO punishments (
 			id, server_id, player_id, player_uuid, player_username,
 			type, punishment_type_id, reason, issuer_uuid, issuer_name,
@@ -1542,9 +1547,9 @@ func (s *Store) FindReportedPlayerTickets(ctx context.Context, serverID, playerU
 	out := make([]map[string]any, 0)
 	for rows.Next() {
 		var (
-			id, typ, creatorName, creatorUUID, repPlayer, repUUID string
+			id, typ, creatorName, creatorUUID, repPlayer, repUUID       string
 			subject, status, priority, assignedJSON, chatJSON, dataJSON string
-			createdAt                                             int64
+			createdAt                                                   int64
 		)
 		if err := rows.Scan(&id, &typ, &creatorName, &creatorUUID, &repPlayer, &repUUID,
 			&subject, &status, &priority, &assignedJSON, &chatJSON, &dataJSON, &createdAt); err != nil {
@@ -2222,4 +2227,3 @@ func SortPunishmentsNewestFirst(puns []*Punishment) []*Punishment {
 	})
 	return cp
 }
-

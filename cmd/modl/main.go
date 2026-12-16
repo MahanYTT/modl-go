@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
+	"fmt"
 	"modl-go/internal/ai"
 	"modl-go/internal/config"
 	"modl-go/internal/db"
-	"fmt"
 	"modl-go/internal/email"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
@@ -88,19 +88,23 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 			if targetUUID == "" {
 				return "", fmt.Errorf("ticket has no reported player UUID")
 			}
-			ord := -1
-			if in.TypeOrdinal != nil {
-				ord = *in.TypeOrdinal
-			} else if t.AIAnalysis != nil && t.AIAnalysis.SuggestedAction != nil {
-				ord = int(t.AIAnalysis.SuggestedAction.PunishmentTypeID)
+			if !t.Type.IsReport() || t.Locked || t.Status != ticket.StatusOpen || t.PunishmentID != "" || t.AIAnalysis == nil || t.AIAnalysis.Dismissed || t.AIAnalysis.SuggestedAction == nil || t.AIAnalysis.AnalyzedAtMs <= 0 {
+				return "", fmt.Errorf("report has no pending recommendation")
 			}
-			if ord < 0 {
-				return "", fmt.Errorf("no recommended punishment ordinal available")
+			if in.VerdictAt != 0 && in.VerdictAt != t.AIAnalysis.AnalyzedAtMs {
+				return "", fmt.Errorf("recommendation changed, review the new verdict")
+			}
+			ord := int(t.AIAnalysis.SuggestedAction.PunishmentTypeID)
+			if !ticketH.Service().RecommendationEnabled(ctx, srv.ID, ord) {
+				return "", fmt.Errorf("this recommendation is disabled by AI policy")
+			}
+			if ord < 6 || (in.TypeOrdinal != nil && *in.TypeOrdinal != ord) {
+				return "", fmt.Errorf("invalid recommendation")
 			}
 			if code, msg := playerH.Service().ValidatePunishmentPermission(ctx, srv, staffEmail, ord); code != 200 {
 				return "", fmt.Errorf("%s", msg)
 			}
-			sev := strings.TrimSpace(in.Severity)
+			sev := ""
 			if sev == "" && t.AIAnalysis != nil {
 				if t.AIAnalysis.SuggestedAction != nil && t.AIAnalysis.SuggestedAction.Severity != "" {
 					sev = t.AIAnalysis.SuggestedAction.Severity
@@ -118,11 +122,20 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 			if reason == "" {
 				reason = fmt.Sprintf("Rule violation confirmed via Ticket #%s", t.ID)
 			}
-			issuerName := staffEmail
+			issuerName := strings.SplitN(staffEmail, "@", 2)[0]
 			issuerID := ""
-			_ = database.QueryRowContext(ctx, `SELECT id, COALESCE(NULLIF(username,''), email) FROM staff WHERE server_id = ? AND LOWER(email) = LOWER(?) LIMIT 1`, srv.ID, staffEmail).Scan(&issuerID, &issuerName)
-			pun, statusCode, msg := playerH.Service().CreatePunishment(ctx, srv, targetUUID, player.CreatePunishmentInput{
-				IssuerName:        issuerName,
+			_ = database.QueryRowContext(ctx, `SELECT id, COALESCE(NULLIF(username,''), ?) FROM staff WHERE server_id = ? AND LOWER(email) = LOWER(?) LIMIT 1`, issuerName, srv.ID, staffEmail).Scan(&issuerID, &issuerName)
+			var evidence []player.CreateEvidenceInput
+			for _, i := range t.AIAnalysis.FlaggedMessageIndices {
+				if i >= 0 && i < len(t.ChatMessages) {
+					m := t.ChatMessages[i]
+					evidence = append(evidence, player.CreateEvidenceInput{Type: "TEXT", Text: fmt.Sprintf("#%s · %s: %s", t.ID, m.Sender, m.Content)})
+				}
+			}
+			resolve := in.ResolveTicket == nil || *in.ResolveTicket
+			_, statusCode, msg := playerH.Service().CreatePunishment(ctx, srv, targetUUID, player.CreatePunishmentInput{
+				IssuerName: issuerName,
+				VerdictAt:  t.AIAnalysis.AnalyzedAtMs, KeepTicketOpen: !resolve, Evidence: evidence,
 				IssuerID:          issuerID,
 				TypeOrdinal:       ord,
 				Severity:          sev,
@@ -133,25 +146,32 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 			if statusCode != 200 {
 				return "", fmt.Errorf("%s", msg)
 			}
-			if t.AIAnalysis != nil {
-				t.AIAnalysis.Dismissed = false
-				_ = ticketH.Store().SaveTicket(ctx, t)
+			ticketH.Service().InvalidateTickets(srv.ID, t.ID)
+			if !resolve {
+				return "Recommended punishment issued", nil
 			}
-			resolve := in.ResolveTicket == nil || *in.ResolveTicket
-			if resolve {
-				_, _ = ticketH.Service().ResolveReport(ctx, srv, t.ID, issuerName, reason, pun)
+			if saved, e := ticketH.Store().FindByID(ctx, srv.ID, t.ID); e == nil {
+				if len(saved.Replies) > 0 {
+					ticketH.Service().NotifyTicketReply(ctx, srv, saved, saved.Replies[len(saved.Replies)-1])
+				}
+				ticketH.Service().NotifyTicketClosed(ctx, srv, saved)
 			}
 			return "Recommended punishment issued and report resolved", nil
 		},
-		func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string) error {
+		func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string, verdictAt int64) error {
 			t, err := ticketH.Store().FindByID(ctx, srv.ID, ticketID)
 			if err != nil {
 				return fmt.Errorf("ticket not found")
 			}
-			if t.AIAnalysis != nil {
-				t.AIAnalysis.Dismissed = true
-				t.UpdatedAtMs = httpx.NowMs()
-				_ = ticketH.Store().SaveTicket(ctx, t)
+			if t.AIAnalysis == nil || t.Locked || t.AIAnalysis.Dismissed || (verdictAt != 0 && t.AIAnalysis.AnalyzedAtMs != verdictAt) {
+				return fmt.Errorf("no pending verdict")
+			}
+			result, err := database.ExecContext(ctx, `UPDATE tickets SET ai_analysis_json=json_set(ai_analysis_json,'$.dismissed',json('true')),updated_at=? WHERE server_id=? AND id=? AND locked=0 AND status='open' AND json_extract(ai_analysis_json,'$.analyzedAt')=? AND COALESCE(json_extract(ai_analysis_json,'$.dismissed'),0)=0 AND COALESCE(punishment_id,'')=''`, httpx.NowMs(), srv.ID, t.ID, t.AIAnalysis.AnalyzedAtMs)
+			if err != nil {
+				return fmt.Errorf("could not save decision")
+			}
+			if n, _ := result.RowsAffected(); n != 1 {
+				return fmt.Errorf("report changed, refresh before dismissing")
 			}
 			if resolveTicket {
 				_, err = ticketH.Service().DismissReport(ctx, srv, ticketID, staffEmail, reason)
@@ -286,6 +306,8 @@ func buildAPIRouter(
 	r.Route("/v1/panel", func(r chi.Router) {
 		r.Use(httpx.ServerHeaderMiddleware(cfg, serverH))
 		r.Use(httpx.SessionAuthMiddleware(cfg, authH))
+
+		r.Use(auditH.RecordPanelWrites)
 
 		r.Route("/auth", authH.RegisterPanelAuthRoutes)
 

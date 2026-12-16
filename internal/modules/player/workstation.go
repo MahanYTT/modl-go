@@ -144,12 +144,14 @@ func (h *Handler) buildPlayersDirectory(
 		"activeMutes": 0,
 	}
 
+	thresholds := h.store.GetThresholdSettings(ctx, srv.ID)
 	searchUndashed := strings.ReplaceAll(search, "-", "")
 	out := make([]DirectoryPlayerCard, 0, len(players))
 
 	for _, pl := range players {
 		isOnline := pl.IsOnline()
-		st := h.svc.CalculateStatus(ctx, srv.ID, pl.Punishments)
+		st := h.svc.calculateStatus(pl.Punishments, typesByOrd, thresholds)
+		social, gameplay := strings.ToLower(st.Social), strings.ToLower(st.Gameplay)
 		activeBan := false
 		activeMute := false
 		for _, p := range pl.Punishments {
@@ -164,8 +166,8 @@ func (h *Handler) buildPlayersDirectory(
 			}
 		}
 
-		isFlagged := (st.Social != "" && st.Social != "clean" && st.Social != "low") ||
-			(st.Gameplay != "" && st.Gameplay != "clean" && st.Gameplay != "low") ||
+		isFlagged := activeBan || activeMute || (social != "" && social != "clean" && social != "low") ||
+			(gameplay != "" && gameplay != "clean" && gameplay != "low") ||
 			st.SocialPoints > 0 || st.GameplayPoints > 0
 
 		if isOnline {
@@ -194,11 +196,11 @@ func (h *Handler) buildPlayersDirectory(
 				continue
 			}
 		case "habitual":
-			if st.Social != "habitual" && st.Gameplay != "habitual" {
+			if social != "habitual" && gameplay != "habitual" {
 				continue
 			}
 		case "medium":
-			if st.Social != "medium" && st.Gameplay != "medium" {
+			if social != "medium" && gameplay != "medium" {
 				continue
 			}
 		case "banned":
@@ -339,10 +341,14 @@ func (h *Handler) panelGetPlayerScopedLogs(w http.ResponseWriter, r *http.Reques
 		rows, err := h.store.DB().QueryContext(r.Context(), `
 			SELECT id, uuid, username, message, server_name, timestamp
 			FROM chat_logs
-			WHERE server_id = ? AND LOWER(uuid) = LOWER(?)
+			WHERE server_id = ? AND LOWER(uuid) = LOWER(?) AND instr(lower(message), ?) > 0
 			ORDER BY timestamp DESC, id DESC
-			LIMIT ?`, srv.ID, norm, limit)
-		if err == nil {
+			LIMIT ?`, srv.ID, norm, q, limit)
+		if err != nil {
+			httpx.WriteError(w, r, 500, "Failed to read player logs")
+			return
+		}
+		{
 			for rows.Next() {
 				var it logItem
 				it.Kind = "chat"
@@ -360,10 +366,14 @@ func (h *Handler) panelGetPlayerScopedLogs(w http.ResponseWriter, r *http.Reques
 		rows, err := h.store.DB().QueryContext(r.Context(), `
 			SELECT id, uuid, username, command, server_name, timestamp
 			FROM command_logs
-			WHERE server_id = ? AND LOWER(uuid) = LOWER(?)
+			WHERE server_id = ? AND LOWER(uuid) = LOWER(?) AND instr(lower(command), ?) > 0
 			ORDER BY timestamp DESC, id DESC
-			LIMIT ?`, srv.ID, norm, limit)
-		if err == nil {
+			LIMIT ?`, srv.ID, norm, q, limit)
+		if err != nil {
+			httpx.WriteError(w, r, 500, "Failed to read player logs")
+			return
+		}
+		{
 			for rows.Next() {
 				var it logItem
 				it.Kind = "command"
@@ -396,9 +406,9 @@ func (h *Handler) panelGetPlayerScopedLogs(w http.ResponseWriter, r *http.Reques
 func (h *Handler) panelGetPunishmentsLedger(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
-	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))     // "all", "active", "expired", "pardoned", "unstarted"
-	enfFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("enforcement")))   // "all", "ban", "mute", "kick", "blacklist"
-	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))      // "all", "administrative", "social", "gameplay"
+	statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))   // "all", "active", "expired", "pardoned", "unstarted"
+	enfFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("enforcement"))) // "all", "ban", "mute", "kick", "blacklist"
+	catFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))    // "all", "administrative", "social", "gameplay"
 	issuerFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("issuer")))
 	page := httpx.QueryInt(r, "page", 1, 1, 100000)
 	limit := httpx.QueryInt(r, "limit", 50, 1, 200)
@@ -445,13 +455,13 @@ func (h *Handler) panelGetPunishmentsLedger(w http.ResponseWriter, r *http.Reque
 	typesByOrd := indexTypesByOrdinal(types)
 
 	counts := map[string]int{
-		"total":     len(puns),
-		"active":    0,
-		"expired":   0,
-		"pardoned":  0,
-		"bans":      0,
-		"mutes":     0,
-		"kicks":     0,
+		"total":      len(puns),
+		"active":     0,
+		"expired":    0,
+		"pardoned":   0,
+		"bans":       0,
+		"mutes":      0,
+		"kicks":      0,
 		"blacklists": 0,
 	}
 
@@ -682,7 +692,7 @@ func (h *Handler) panelGetPunishmentsLedger(w http.ResponseWriter, r *http.Reque
 
 func (h *Handler) panelBulkModifyPunishments(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	email := httpx.GetSessionEmail(r)
+	issuerID, issuerName := h.panelActor(r)
 	var req struct {
 		Items []struct {
 			PlayerUUID   string `json:"playerUuid"`
@@ -691,17 +701,15 @@ func (h *Handler) panelBulkModifyPunishments(w http.ResponseWriter, r *http.Requ
 		Action     string `json:"action"` // "pardon" or "duration"
 		DurationMs int64  `json:"durationMs"`
 		Reason     string `json:"reason"`
-		IssuerName string `json:"issuerName"`
-		IssuerID   string `json:"issuerId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) == 0 {
 		httpx.WriteError(w, r, http.StatusBadRequest, "items and action are required")
 		return
 	}
 
-	issuerName := strings.TrimSpace(req.IssuerName)
-	if issuerName == "" {
-		issuerName = email
+	if !strings.EqualFold(req.Action, "duration") && !strings.EqualFold(req.Action, "pardon") {
+		httpx.WriteError(w, r, 400, "Choose pardon or duration")
+		return
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
@@ -730,7 +738,7 @@ func (h *Handler) panelBulkModifyPunishments(w http.ResponseWriter, r *http.Requ
 		_, code, _ := h.svc.AddModification(r.Context(), srv, norm, pid, AddModificationInput{
 			Type:              modType,
 			IssuerName:        issuerName,
-			IssuerID:          req.IssuerID,
+			IssuerID:          issuerID,
 			EffectiveDuration: effDur,
 			Reason:            reason,
 		})
@@ -740,7 +748,7 @@ func (h *Handler) panelBulkModifyPunishments(w http.ResponseWriter, r *http.Requ
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"success": true,
+		"success": updated == len(req.Items),
 		"updated": updated,
 	})
 }

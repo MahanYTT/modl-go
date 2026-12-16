@@ -165,20 +165,25 @@ func (s *Store) LinkAppealToPunishment(ctx context.Context, serverID, playerUUID
 
 	data := make(map[string]any)
 	_ = json.Unmarshal([]byte(dataJSON), &data)
-	var attached []any
-	if existing, ok := data["attachedTicketIds"].([]any); ok {
-		attached = existing
+	if data == nil {
+		data = make(map[string]any)
 	}
-	found := false
-	for _, item := range attached {
-		if str, ok := item.(string); ok && str == appealID {
-			found = true
-			break
+	var attached []string
+	seen := map[string]bool{}
+	for _, key := range []string{"_attachedTicketIds", "attachedTicketIds"} {
+		if prev, ok := data[key].([]any); ok {
+			for _, v := range prev {
+				if id, ok := v.(string); ok && !seen[id] {
+					attached = append(attached, id)
+					seen[id] = true
+				}
+			}
 		}
 	}
-	if !found {
+	if !seen[appealID] {
 		attached = append(attached, appealID)
 	}
+	data["_attachedTicketIds"] = attached
 	data["attachedTicketIds"] = attached
 
 	nb, _ := json.Marshal(notes)

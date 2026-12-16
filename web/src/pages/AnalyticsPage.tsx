@@ -31,7 +31,8 @@ import {
 } from '../components/ui/Primitives';
 
 export function AnalyticsPage() {
-  const { toast, refreshLiveKpis } = useWorkstation();
+  const { toast, refreshLiveKpis, user } = useWorkstation();
+  const canRollback = !!user?.isSuperAdmin || user?.permissions.includes('admin.audit.rollback');
   const [period, setPeriod] = useState<'7d' | '30d' | '90d' | 'all'>('30d');
   const [overview, setOverview] = useState<any | null>(null);
   const [punStats, setPunStats] = useState<any | null>(null);
@@ -42,12 +43,13 @@ export function AnalyticsPage() {
   const [loading, setLoading] = useState(true);
 
   const [auditSearch, setAuditSearch] = useState('');
-  const [auditLevel, setAuditLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
+  const [auditLevel, setAuditLevel] = useState<'all' | 'info' | 'warn' | 'error' | 'panel' | 'moderation'>('all');
 
   const [drillStaff, setDrillStaff] = useState<string | null>(null);
   const [staffDetail, setStaffDetail] = useState<any | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [rollbackReason, setRollbackReason] = useState('');
+  const [confirmUndo, setConfirmUndo] = useState<{id?: string; hours?: number} | null>(null);
   const [rollbackBusy, setRollbackBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -277,7 +279,7 @@ export function AnalyticsPage() {
   const renderDelta = (pct?: number) => {
     const val = Number(pct ?? 0);
     if (!Number.isFinite(val) || val === 0) {
-      return <span className="font-mono text-[11px] text-[#636b7d]">0%</span>;
+      return <span className="font-mono text-[11px] text-[#8993a8]">0%</span>;
     }
     const up = val > 0;
     return (
@@ -380,7 +382,7 @@ export function AnalyticsPage() {
                 Daily Enforcement & Report Volume
               </h3>
             </div>
-            <div className="flex items-center gap-4 text-xs text-[#636b7d]">
+            <div className="flex items-center gap-4 text-xs text-[#8993a8]">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-[#6366f1]" />
                 Tickets
@@ -410,7 +412,7 @@ export function AnalyticsPage() {
             </h3>
           </div>
           {avgResByCat.length === 0 ? (
-            <p className="py-10 text-xs text-[#636b7d]">
+            <p className="py-10 text-xs text-[#8993a8]">
               Turnaround times populate automatically once reports or tickets are resolved.
             </p>
           ) : (
@@ -448,7 +450,7 @@ export function AnalyticsPage() {
             Sanctions by Type ({period})
           </h3>
           {byType.length === 0 ? (
-            <p className="py-6 text-xs text-[#636b7d]">No sanctions in this window.</p>
+            <p className="py-6 text-xs text-[#8993a8]">No sanctions in this window.</p>
           ) : (
             <div className="space-y-2.5">
               {byType.slice(0, 8).map((item) => {
@@ -478,7 +480,7 @@ export function AnalyticsPage() {
             Reports by Category
           </h3>
           {byCategory.length === 0 ? (
-            <p className="py-6 text-xs text-[#636b7d]">No tickets in this window.</p>
+            <p className="py-6 text-xs text-[#8993a8]">No tickets in this window.</p>
           ) : (
             <div className="space-y-2.5">
               {byCategory.map((item) => {
@@ -519,7 +521,7 @@ export function AnalyticsPage() {
           </div>
 
           {byCountry.length === 0 ? (
-            <p className="py-6 text-xs text-[#636b7d]">
+            <p className="py-6 text-xs text-[#8993a8]">
               Country session distribution populates as players connect.
             </p>
           ) : (
@@ -548,7 +550,7 @@ export function AnalyticsPage() {
                 Staff Output & Rollback Audit
               </h3>
             </div>
-            <span className="text-[11px] text-[#636b7d]">
+            <span className="text-[11px] text-[#8993a8]">
               Click staff to inspect or rollback
             </span>
           </div>
@@ -575,7 +577,7 @@ export function AnalyticsPage() {
                   </div>
                   <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
                     <span className="text-[#c8ceda]">{s.punishments} sanctions</span>
-                    <span className="text-[#636b7d]">{s.ticketReplies} replies</span>
+                    <span className="text-[#8993a8]">{s.ticketReplies} replies</span>
                   </div>
                 </button>
               ))}
@@ -599,13 +601,15 @@ export function AnalyticsPage() {
                 menuMinWidth={128}
                 options={[
                   { value: 'all', label: 'All Levels' },
+                  { value: 'panel', label: 'Panel' },
+                  { value: 'moderation', label: 'Moderation' },
                   { value: 'info', label: 'Info' },
                   { value: 'warn', label: 'Warn' },
                   { value: 'error', label: 'Error' },
                 ]}
               />
               <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3 w-3 text-[#636b7d]" />
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3 w-3 text-[#8993a8]" />
                 <input
                   type="text"
                   value={auditSearch}
@@ -628,15 +632,15 @@ export function AnalyticsPage() {
               {filteredAuditLogs.map((lg: any, idx) => (
                 <div
                   key={lg.id || idx}
-                  className="flex items-start justify-between gap-3 py-2 text-xs"
+                  className="flex flex-col sm:flex-row sm:items-start justify-between gap-1 sm:gap-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="text-[#e6e9ef]">{lg.description || lg.message}</div>
-                    <div className="font-mono text-[10.5px] text-[#636b7d]">
+                    <div className="text-[#e6e9ef] [overflow-wrap:anywhere]">{lg.description || lg.message}</div>
+                    <div className="font-mono text-[10.5px] text-[#8993a8]">
                       {lg.source || 'system'} · {String(lg.level || 'info').toUpperCase()}
                     </div>
                   </div>
-                  <span className="font-mono text-[10.5px] text-[#636b7d] shrink-0 tabular-nums">
+                  <span className="font-mono text-[10.5px] text-[#8993a8] shrink-0 tabular-nums">
                     {formatTimestamp(lg.createdAt || lg.timestamp || lg.date)}
                   </span>
                 </div>
@@ -658,12 +662,12 @@ export function AnalyticsPage() {
         maxWidth="max-w-3xl"
       >
         {detailLoading ? (
-          <div className="py-12 text-center text-xs text-[#636b7d]">
+          <div className="py-12 text-center text-xs text-[#8993a8]">
             Loading moderator enforcement ledger…
           </div>
         ) : (
           <div className="space-y-4 text-xs">
-            <div className="rounded-r-xl border-l-2 border-l-red-400 bg-red-500/[0.07] p-4 space-y-3">
+            {canRollback && <div className="rounded-r-xl border-l-2 border-l-red-400 bg-red-500/[0.07] p-4 space-y-3">
               <div className="flex items-center gap-2 text-red-200 font-semibold">
                 <AlertTriangle className="h-4 w-4 text-red-400" />
                 <span>Emergency Staff Sanction Rollback</span>
@@ -681,7 +685,7 @@ export function AnalyticsPage() {
                   size="xs"
                   loading={rollbackBusy}
                   icon={<RotateCcw className="h-3 w-3" />}
-                  onClick={() => handleRollbackStaffWindow(24)}
+                  onClick={() => setConfirmUndo({hours: 24})}
                 >
                   Rollback Last 24h
                 </PillButton>
@@ -690,7 +694,7 @@ export function AnalyticsPage() {
                   size="xs"
                   loading={rollbackBusy}
                   icon={<RotateCcw className="h-3 w-3" />}
-                  onClick={() => handleRollbackStaffWindow(24 * 7)}
+                  onClick={() => setConfirmUndo({hours: 168})}
                 >
                   Rollback Last 7d
                 </PillButton>
@@ -699,15 +703,15 @@ export function AnalyticsPage() {
                   size="xs"
                   loading={rollbackBusy}
                   icon={<RotateCcw className="h-3 w-3" />}
-                  onClick={() => handleRollbackStaffWindow(undefined)}
+                  onClick={() => setConfirmUndo({})}
                 >
-                  Rollback All Active Sanctions
+                  Roll back all sanctions
                 </PillButton>
               </div>
-            </div>
+            </div>}
 
             <div className="space-y-2">
-              <div className="font-semibold uppercase tracking-[0.06em] text-[#636b7d] text-[11px]">
+              <div className="font-semibold uppercase tracking-[0.06em] text-[#8993a8] text-[11px]">
                 Issued Sanctions (
                 {Array.isArray(staffDetail?.punishments)
                   ? staffDetail.punishments.length
@@ -716,7 +720,7 @@ export function AnalyticsPage() {
               </div>
               {!Array.isArray(staffDetail?.punishments) ||
               staffDetail.punishments.length === 0 ? (
-                <div className="rounded-xl glass-well p-4 text-[#636b7d]">
+                <div className="rounded-xl glass-well p-4 text-[#8993a8]">
                   No sanctions issued by {drillStaff} in this window.
                 </div>
               ) : (
@@ -729,26 +733,26 @@ export function AnalyticsPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="font-medium text-white">
-                            {p.playerUsername || p.playerUuid}
+                            {p.playerName || p.playerUuid}
                           </span>
-                          <StatusPill tone={p.pardoned ? 'neutral' : 'crimson'}>
-                            {p.type}
+                          <StatusPill tone={p.rolledBack ? 'neutral' : 'crimson'}>
+                            {p.type}{p.rolledBack ? ' · Rolled back' : ''}
                           </StatusPill>
-                          <span className="font-mono text-[10.5px] text-[#636b7d]">
+                          <span className="font-mono text-[10.5px] text-[#8993a8]">
                             #{p.id}
                           </span>
                         </div>
                         <div className="truncate text-[#98a0b3] mt-0.5">
-                          {p.reason || 'No reason'} · {formatTimestamp(p.issuedAt)}
+                          {p.reason || 'No reason'} · {formatTimestamp(p.issued)}
                         </div>
                       </div>
-                      {!p.pardoned && (
+                      {canRollback && !p.rolledBack && (
                         <PillButton
                           variant="ghost"
                           size="xs"
                           loading={rollbackBusy}
                           icon={<RotateCcw className="h-3 w-3" />}
-                          onClick={() => handleRollbackSingle(p.id)}
+                          onClick={() => setConfirmUndo({id: p.id})}
                         >
                           Rollback
                         </PillButton>
@@ -760,6 +764,21 @@ export function AnalyticsPage() {
             </div>
           </div>
         )}
+      </Modal>
+      <Modal open={!!confirmUndo} onClose={() => setConfirmUndo(null)} title="Confirm rollback">
+        <p className="text-sm leading-6 text-slate-300">
+          {confirmUndo?.id ? 'Roll back sanction #' + confirmUndo.id : 'Roll back all sanctions issued by ' + drillStaff +
+            (confirmUndo?.hours ? ' in the last ' + confirmUndo.hours + ' hours' : ' across all dates')}?
+          {' '}This updates Minecraft and removes the affected offenses from escalation history.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <PillButton variant="ghost" onClick={() => setConfirmUndo(null)}>Cancel</PillButton>
+          <PillButton variant="danger" onClick={() => {
+            if (confirmUndo?.id) void handleRollbackSingle(confirmUndo.id);
+            else void handleRollbackStaffWindow(confirmUndo?.hours);
+            setConfirmUndo(null);
+          }}>Confirm rollback</PillButton>
+        </div>
       </Modal>
     </div>
   );

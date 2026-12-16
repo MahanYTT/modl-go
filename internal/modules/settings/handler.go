@@ -1,11 +1,11 @@
 package settings
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"modl-go/internal/catalog"
 	"net"
 	"net/http"
 	"strconv"
@@ -15,6 +15,7 @@ import (
 	modlv1 "modl-go/gen/modl/v1"
 	"modl-go/internal/ai"
 	"modl-go/internal/config"
+	"modl-go/internal/discord"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
 	"modl-go/internal/modules/role"
@@ -29,6 +30,7 @@ import (
 )
 
 type ApplyAIPunishmentInput struct {
+	VerdictAt     int64  `json:"verdictAt"`
 	TicketID      string `json:"ticketId"`
 	TypeOrdinal   *int   `json:"typeOrdinal,omitempty"`
 	Severity      string `json:"severity,omitempty"`
@@ -37,7 +39,7 @@ type ApplyAIPunishmentInput struct {
 }
 
 type AIApplyFunc func(ctx context.Context, srv *models.Server, staffEmail string, in ApplyAIPunishmentInput) (string, error)
-type AIDismissFunc func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string) error
+type AIDismissFunc func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string, verdictAt int64) error
 
 type Handler struct {
 	db        *sql.DB
@@ -103,11 +105,12 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Get("/ai-credentials", h.getAICredentials)
 			r.Patch("/ai-credentials", h.patchAICredentials)
 			r.Post("/ai-credentials/test", h.testAICredentials)
-			r.Post("/ai-dismiss-suggestion/{ticketId}", h.dismissAISuggestion)
+
 		})
 
-		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{Rule: models.RulePermitAll})).
-			Post("/ai-apply-punishment/{ticketId}", h.applyAIPunishment)
+		decisions := r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{Rule: models.RuleRequirePermission, View: "ticket.view.all", Modify: "ticket.close.all"}))
+		decisions.Post("/ai-dismiss-suggestion/{ticketId}", h.dismissAISuggestion)
+		decisions.Post("/ai-apply-punishment/{ticketId}", h.applyAIPunishment)
 
 		// Punishment types
 		r.Route("/punishment-types", func(r chi.Router) {
@@ -178,6 +181,9 @@ func (h *Handler) saveSetting(ctx context.Context, serverID, typ string, msg pro
 	now := httpx.NowMs()
 	var currentVer int64
 	err := h.db.QueryRowContext(ctx, `SELECT version FROM settings WHERE server_id = ? AND type = ? LIMIT 1`, serverID, typ).Scan(&currentVer)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, 0, err
+	}
 	exists := err == nil
 	if !exists {
 		currentVer = 1
@@ -189,14 +195,23 @@ func (h *Handler) saveSetting(ctx context.Context, serverID, typ string, msg pro
 	if !exists {
 		newVer = 1
 	}
-	b, _ := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(msg)
-	_, err = h.db.ExecContext(ctx, `
-		INSERT INTO settings (id, server_id, type, data_json, version, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(server_id, type) DO UPDATE SET data_json=excluded.data_json, version=excluded.version, updated_at=excluded.updated_at`,
-		httpx.NewID(), serverID, typ, string(b), newVer, now,
-	)
-	return newVer, now, err
+	b, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(msg)
+	if err != nil {
+		return 0, 0, err
+	}
+	// Compare within the write so a stale tab cannot replace a concurrent edit.
+	var written int64
+	err = h.db.QueryRowContext(ctx, `
+ INSERT INTO settings (id,server_id,type,data_json,version,updated_at)
+ VALUES (?,?,?,?,?,?)
+ ON CONFLICT(server_id,type) DO UPDATE SET data_json=excluded.data_json,
+ version=settings.version+1,updated_at=excluded.updated_at
+ WHERE ? OR settings.version=?
+ RETURNING version`, httpx.NewID(), serverID, typ, string(b), newVer, now, expectedVersion == nil || *expectedVersion <= 0, expectedVersion).Scan(&written)
+	if err == sql.ErrNoRows {
+		return currentVer, 0, fmt.Errorf("CONFLICT:%d", currentVer)
+	}
+	return written, now, err
 }
 
 func metaPB(ver, updatedAt int64) *modlv1.SettingsMeta {
@@ -321,6 +336,12 @@ func (h *Handler) patchStatusThresholds(w http.ResponseWriter, r *http.Request) 
 	if st == nil {
 		st = defaultThresholds()
 	}
+	for _, cfg := range []*modlv1.CategoryThresholds{st.Social, st.Gameplay} {
+		if cfg == nil || cfg.Medium < 1 || cfg.Habitual <= cfg.Medium || cfg.PointExpiryMonths < 0 {
+			httpx.WriteError(w, r, 400, "Habitual must be above Medium and both must be positive")
+			return
+		}
+	}
 	ver, upd, err := h.saveSetting(r.Context(), srv.ID, "statusThresholds", st, &req.ExpectedVersion)
 	if err != nil {
 		h.handleSaveErr(w, r, err)
@@ -346,7 +367,7 @@ func (h *Handler) patchReplayRetention(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAIModeration(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	aiSet := &modlv1.AIModerationSettings{AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
+	aiSet := &modlv1.AIModerationSettings{EnableAiReview: true, AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
 	_, _, _ = h.loadSetting(r.Context(), srv.ID, "aiModeration", aiSet)
 	httpx.WriteProto(w, r, http.StatusOK, aiSet)
 }
@@ -358,7 +379,7 @@ func (h *Handler) patchAIModeration(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	aiSet := &modlv1.AIModerationSettings{AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
+	aiSet := &modlv1.AIModerationSettings{EnableAiReview: true, AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
 	_, _, _ = h.loadSetting(r.Context(), srv.ID, "aiModeration", aiSet)
 	if req.EnableAiReview != nil {
 		aiSet.EnableAiReview = *req.EnableAiReview
@@ -377,7 +398,10 @@ func (h *Handler) patchAIModeration(w http.ResponseWriter, r *http.Request) {
 		}
 		aiSet.AiPunishmentConfigs = m
 	}
-	_, _, _ = h.saveSetting(r.Context(), srv.ID, "aiModeration", aiSet, nil)
+	if _, _, err := h.saveSetting(r.Context(), srv.ID, "aiModeration", aiSet, nil); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save settings")
+		return
+	}
 	h.invalidate(srv.ID)
 	httpx.WriteProto(w, r, http.StatusOK, aiSet)
 }
@@ -385,7 +409,7 @@ func (h *Handler) patchAIModeration(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getAIPunishmentTypes(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	types := h.loadPunishmentTypes(r.Context(), srv.ID)
-	aiSet := &modlv1.AIModerationSettings{AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
+	aiSet := &modlv1.AIModerationSettings{EnableAiReview: true, AiPunishmentConfigs: map[string]*modlv1.AIPunishmentConfig{}}
 	_, _, _ = h.loadSetting(r.Context(), srv.ID, "aiModeration", aiSet)
 
 	out := make([]map[string]any, 0, len(types))
@@ -396,7 +420,7 @@ func (h *Handler) getAIPunishmentTypes(w http.ResponseWriter, r *http.Request) {
 		}
 		key := strconv.Itoa(int(ord))
 		cfg := aiSet.AiPunishmentConfigs[key]
-		enabled := false
+		enabled := ord >= 6 && len(aiSet.AiPunishmentConfigs) == 0
 		aiDesc := pt.StaffDescription
 		if cfg != nil {
 			enabled = cfg.Enabled
@@ -422,7 +446,10 @@ func (h *Handler) applyAIPunishment(w http.ResponseWriter, r *http.Request) {
 	email := httpx.GetSessionEmail(r)
 	ticketID := chi.URLParam(r, "ticketId")
 	var in ApplyAIPunishmentInput
-	_ = json.NewDecoder(r.Body).Decode(&in)
+	if r.ContentLength != 0 && json.NewDecoder(r.Body).Decode(&in) != nil {
+		httpx.WriteError(w, r, 400, "Invalid decision")
+		return
+	}
 	in.TicketID = ticketID
 
 	if h.aiApply != nil {
@@ -440,10 +467,7 @@ func (h *Handler) applyAIPunishment(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.AISuggestionActionResponse{
-		Success: true,
-		Message: "AI suggestion applied",
-	})
+	httpx.WriteError(w, r, 503, "AI actions are not configured")
 }
 
 func (h *Handler) dismissAISuggestion(w http.ResponseWriter, r *http.Request) {
@@ -451,13 +475,14 @@ func (h *Handler) dismissAISuggestion(w http.ResponseWriter, r *http.Request) {
 	email := httpx.GetSessionEmail(r)
 	ticketID := chi.URLParam(r, "ticketId")
 	var req struct {
+		VerdictAt     int64  `json:"verdictAt"`
 		ResolveTicket bool   `json:"resolveTicket"`
 		Reason        string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	if h.aiDismiss != nil {
-		if err := h.aiDismiss(r.Context(), srv, email, ticketID, req.ResolveTicket, req.Reason); err != nil {
+		if err := h.aiDismiss(r.Context(), srv, email, ticketID, req.ResolveTicket, req.Reason, req.VerdictAt); err != nil {
 			httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -506,6 +531,7 @@ func (h *Handler) patchWebhooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws := defaultWebhooks()
+	_, _, _ = h.loadSetting(r.Context(), srv.ID, "webhooks", ws)
 	ws.DiscordWebhookUrl = req.DiscordWebhookUrl
 	ws.DiscordAdminRoleId = req.DiscordAdminRoleId
 	ws.BotName = req.BotName
@@ -520,7 +546,10 @@ func (h *Handler) patchWebhooks(w http.ResponseWriter, r *http.Request) {
 			AuditLogs:      req.Notifications.AuditLogs != nil && *req.Notifications.AuditLogs,
 		}
 	}
-	_, _, _ = h.saveSetting(r.Context(), srv.ID, "webhooks", ws, nil)
+	if _, _, err := h.saveSetting(r.Context(), srv.ID, "webhooks", ws, nil); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save settings")
+		return
+	}
 	h.invalidate(srv.ID)
 	httpx.WriteProto(w, r, http.StatusOK, ws)
 }
@@ -533,23 +562,10 @@ func (h *Handler) testWebhook(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Failed to send webhook test")
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"username": ws.BotName,
-		"embeds": []map[string]any{{
-			"title":       "OrbitalSMP Webhook Test",
-			"description": "Your Discord webhook is configured correctly.",
-			"color":       5793266,
-		}},
-	})
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Post(ws.DiscordWebhookUrl, "application/json", bytes.NewReader(payload))
-	if err != nil || resp.StatusCode >= 300 {
-		if resp != nil {
-			_ = resp.Body.Close()
-		}
-		httpx.WriteError(w, r, http.StatusBadRequest, "Failed to send webhook test")
+	if err := discord.Send(r.Context(), ws, "Orbital Control", "Discord delivery is working.", 5793266); err != nil {
+		httpx.WriteError(w, r, 400, err.Error())
 		return
 	}
-	_ = resp.Body.Close()
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.WebhookTestResponse{Message: "Webhook test sent successfully"})
 }
 
@@ -681,126 +697,21 @@ func (h *Handler) uploadIcon(w http.ResponseWriter, r *http.Request) {
 	} else {
 		gs.PanelIconUrl = urlPath
 	}
-	_, _, _ = h.saveSetting(r.Context(), srv.ID, "general", gs, nil)
+	if _, _, err := h.saveSetting(r.Context(), srv.ID, "general", gs, nil); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save settings")
+		return
+	}
 	h.invalidate(srv.ID)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"url": urlPath, "iconUrl": urlPath})
 }
 
 // --- Punishment Types ---
 
-func defaultPunishmentTypes() []*modlv1.PunishmentType {
-	dur := func(v int32, u, t string) *modlv1.DurationDetail {
-		return &modlv1.DurationDetail{Value: v, Unit: u, Type: t}
-	}
-	lvl := func(f, m, hb *modlv1.DurationDetail) *modlv1.OffenseLevelDurations {
-		return &modlv1.OffenseLevelDurations{First: f, Medium: m, Habitual: hb}
-	}
-	boolPtr := func(b bool) *bool { return &b }
-	mk := func(ord int32, name, cat, staffDesc, playerDesc string, cust, appeal, altBlock, wipe bool, durs *modlv1.PunishmentDurations, pts *modlv1.PunishmentPoints) *modlv1.PunishmentType {
-		return &modlv1.PunishmentType{
-			Id:                &ord,
-			Ordinal:           &ord,
-			Name:              name,
-			Category:          cat,
-			Customizable:      &cust,
-			Appealable:        &appeal,
-			CanBeAltBlocking:  &altBlock,
-			CanBeStatWiping:   &wipe,
-			StaffDescription:  staffDesc,
-			PlayerDescription: playerDesc,
-			Durations:         durs,
-			Points:            pts,
-		}
-	}
-	permMute := dur(0, "", "permanent_mute")
-	permBan := dur(0, "", "permanent_ban")
-
-	securityBan := mk(3, "Security Ban", "Administrative", "Lock a compromised or suspicious account until secured", "Your account has been locked for security reasons. Please secure it and appeal.", false, true, false, false, nil, nil)
-	securityBan.SingleSeverityPunishment = boolPtr(true)
-	securityBan.SingleSeverityDurations = lvl(permBan, permBan, permBan)
-
-	badUsername := mk(10, "Bad Username", "Social", "Restrict player until their offensive or impersonating username is changed", "Your username violates OrbitalSMP rules. Change your username and appeal to rejoin.", true, true, false, false, nil, &modlv1.PunishmentPoints{Low: 2, Regular: 4, Severe: 8})
-	badUsername.SingleSeverityPunishment = boolPtr(true)
-	badUsername.PermanentUntilUsernameChange = boolPtr(true)
-	badUsername.SingleSeverityDurations = lvl(permBan, permBan, permBan)
-
-	badSkin := mk(11, "Bad Skin", "Social", "Restrict player until their offensive or inappropriate skin/cape is changed", "Your skin violates OrbitalSMP rules. Change your skin and appeal to rejoin.", true, true, false, false, nil, &modlv1.PunishmentPoints{Low: 2, Regular: 4, Severe: 8})
-	badSkin.SingleSeverityPunishment = boolPtr(true)
-	badSkin.PermanentUntilSkinChange = boolPtr(true)
-	badSkin.SingleSeverityDurations = lvl(permBan, permBan, permBan)
-
-	return []*modlv1.PunishmentType{
-		// Administrative Actions (0..5)
-		mk(0, "Kick", "Administrative", "Kick a player from the server", "You were kicked from OrbitalSMP", false, false, false, false, nil, nil),
-		mk(1, "Manual Mute", "Administrative", "Manually mute a player with a custom duration and reason", "You are muted in chat on OrbitalSMP", false, true, true, false, nil, nil),
-		mk(2, "Manual Ban", "Administrative", "Manually ban a player with a custom duration and reason", "You are banned from OrbitalSMP", false, true, true, true, nil, nil),
-		securityBan,
-		mk(4, "Linked Ban", "Administrative", "Ban an alt account linked to an existing banned account", "Your account was banned for being linked to a punished account", false, true, true, false, nil, nil),
-		mk(5, "Blacklist", "Administrative", "Permanently blacklist a player and all associated alt accounts", "You are permanently blacklisted from OrbitalSMP", false, false, true, true, nil, nil),
-
-		// Chat & Social (6..11)
-		mk(6, "Chat Abuse", "Social", "Spam, flooding, cap abuse, or disruptive chat behavior", "You were muted for Chat Abuse (spam/flooding)", true, true, true, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(30, "minutes", "mute"), dur(2, "hours", "mute"), dur(6, "hours", "mute")),
-			Regular: lvl(dur(6, "hours", "mute"), dur(1, "days", "mute"), dur(3, "days", "mute")),
-			Severe:  lvl(dur(3, "days", "mute"), dur(7, "days", "mute"), dur(14, "days", "mute")),
-		}, &modlv1.PunishmentPoints{Low: 1, Regular: 3, Severe: 6}),
-		mk(7, "Anti Social", "Social", "Harassment, hate speech, slurs, toxicity, or bullying", "You were punished for Anti-Social behavior (toxicity/harassment)", true, true, true, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(6, "hours", "mute"), dur(1, "days", "mute"), dur(3, "days", "mute")),
-			Regular: lvl(dur(3, "days", "mute"), dur(7, "days", "mute"), dur(14, "days", "mute")),
-			Severe:  lvl(dur(14, "days", "mute"), dur(30, "days", "mute"), permMute),
-		}, &modlv1.PunishmentPoints{Low: 3, Regular: 6, Severe: 12}),
-		mk(8, "Targeting", "Social", "Targeted harassment, doxxing threats, or witch-hunting", "You were punished for Targeting / Harassment", true, true, true, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(1, "days", "mute"), dur(3, "days", "mute"), dur(7, "days", "mute")),
-			Regular: lvl(dur(7, "days", "mute"), dur(14, "days", "mute"), dur(30, "days", "mute")),
-			Severe:  lvl(dur(30, "days", "ban"), permBan, permBan),
-		}, &modlv1.PunishmentPoints{Low: 4, Regular: 8, Severe: 15}),
-		mk(9, "Bad Content", "Social", "NSFW content, advertising server IPs, or scam/phishing links", "You were punished for sharing inappropriate content or advertising", true, true, true, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(6, "hours", "mute"), dur(1, "days", "mute"), dur(7, "days", "mute")),
-			Regular: lvl(dur(3, "days", "mute"), dur(14, "days", "mute"), dur(30, "days", "mute")),
-			Severe:  lvl(dur(14, "days", "ban"), dur(30, "days", "ban"), permBan),
-		}, &modlv1.PunishmentPoints{Low: 3, Regular: 6, Severe: 12}),
-		badUsername,
-		badSkin,
-
-		// Game & Account (12..17)
-		mk(12, "Team Abuse", "Gameplay", "Inside-griefing teammates, cross-teaming abuse, or team rule violations", "You were banned for Team Abuse", true, true, false, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(1, "days", "ban"), dur(3, "days", "ban"), dur(7, "days", "ban")),
-			Regular: lvl(dur(3, "days", "ban"), dur(7, "days", "ban"), dur(14, "days", "ban")),
-			Severe:  lvl(dur(7, "days", "ban"), dur(30, "days", "ban"), permBan),
-		}, &modlv1.PunishmentPoints{Low: 3, Regular: 6, Severe: 12}),
-		mk(13, "Game Abuse", "Gameplay", "Bug abuse, glitching, lag machines, or spawn-trapping exploits", "You were banned for Game Abuse / Exploiting", true, true, true, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(1, "days", "ban"), dur(7, "days", "ban"), dur(14, "days", "ban")),
-			Regular: lvl(dur(7, "days", "ban"), dur(14, "days", "ban"), dur(30, "days", "ban")),
-			Severe:  lvl(dur(30, "days", "ban"), dur(90, "days", "ban"), permBan),
-		}, &modlv1.PunishmentPoints{Low: 5, Regular: 10, Severe: 18}),
-		mk(14, "Cheating", "Gameplay", "Hacked clients, KillAura, Fly, X-Ray, ESP, macros, or unfair modifications", "You were banned for Cheating / Unfair Advantage", true, true, true, true, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(7, "days", "ban"), dur(14, "days", "ban"), dur(30, "days", "ban")),
-			Regular: lvl(dur(14, "days", "ban"), dur(30, "days", "ban"), dur(90, "days", "ban")),
-			Severe:  lvl(dur(30, "days", "ban"), dur(90, "days", "ban"), permBan),
-		}, &modlv1.PunishmentPoints{Low: 8, Regular: 15, Severe: 25}),
-		mk(15, "Game Trading", "Gameplay", "IRL trading (RMT), real-money scamming, or payment chargebacks", "You were banned for IRL Trading / Illegal Game Trading", true, true, true, true, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(7, "days", "ban"), dur(30, "days", "ban"), permBan),
-			Regular: lvl(dur(30, "days", "ban"), dur(90, "days", "ban"), permBan),
-			Severe:  lvl(permBan, permBan, permBan),
-		}, &modlv1.PunishmentPoints{Low: 10, Regular: 18, Severe: 30}),
-		mk(16, "Account Abuse", "Gameplay", "Ban evasion, alt farming, or account sharing abuse", "You were banned for Account Abuse / Ban Evasion", true, true, true, false, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(7, "days", "ban"), dur(30, "days", "ban"), dur(90, "days", "ban")),
-			Regular: lvl(dur(30, "days", "ban"), dur(90, "days", "ban"), permBan),
-			Severe:  lvl(permBan, permBan, permBan),
-		}, &modlv1.PunishmentPoints{Low: 8, Regular: 15, Severe: 25}),
-		mk(17, "Systems Abuse", "Gameplay", "Item duplication, economy exploits, server crashing, or DDoS threats", "You were banned for Systems Abuse / Severe Exploiting", true, true, true, true, &modlv1.PunishmentDurations{
-			Low:     lvl(dur(14, "days", "ban"), dur(30, "days", "ban"), permBan),
-			Regular: lvl(dur(30, "days", "ban"), permBan, permBan),
-			Severe:  lvl(permBan, permBan, permBan),
-		}, &modlv1.PunishmentPoints{Low: 12, Regular: 20, Severe: 35}),
-	}
-}
-
 func (h *Handler) loadPunishmentTypes(ctx context.Context, serverID string) []*modlv1.PunishmentType {
 	var dataJSON string
 	err := h.db.QueryRowContext(ctx, `SELECT data_json FROM settings WHERE server_id = ? AND type = 'punishmentTypes' LIMIT 1`, serverID).Scan(&dataJSON)
 	if err != nil || dataJSON == "" {
-		defs := defaultPunishmentTypes()
+		defs := catalog.Defaults()
 		h.savePunishmentTypes(ctx, serverID, defs)
 		return defs
 	}
@@ -808,20 +719,33 @@ func (h *Handler) loadPunishmentTypes(ctx context.Context, serverID string) []*m
 	if (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(dataJSON), &wrap) == nil && len(wrap.PunishmentTypes) > 0 {
 		return wrap.PunishmentTypes
 	}
-	return defaultPunishmentTypes()
+	return catalog.Defaults()
 }
 
-func (h *Handler) savePunishmentTypes(ctx context.Context, serverID string, types []*modlv1.PunishmentType) {
+func (h *Handler) savePunishmentTypes(ctx context.Context, serverID string, types []*modlv1.PunishmentType) error {
 	wrap := &modlv1.PanelPunishmentTypesResponse{PunishmentTypes: types}
-	b, _ := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(wrap)
+	b, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(wrap)
+	if err != nil {
+		return err
+	}
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	now := httpx.NowMs()
-	_, _ = h.db.ExecContext(ctx, `
+	if _, err = tx.ExecContext(ctx, `
 		INSERT INTO settings (id, server_id, type, data_json, version, updated_at)
 		VALUES (?, ?, 'punishmentTypes', ?, 1, ?)
 		ON CONFLICT(server_id, type) DO UPDATE SET data_json=excluded.data_json, version=settings.version+1, updated_at=excluded.updated_at`,
 		httpx.NewID(), serverID, string(b), now,
-	)
-	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET punishment_types_updated_at = ?, staff_permissions_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, now, serverID)
+	); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE servers SET punishment_types_updated_at = MAX(COALESCE(punishment_types_updated_at,0)+1,?), staff_permissions_updated_at = MAX(COALESCE(staff_permissions_updated_at,0)+1,?), updated_at = ? WHERE id = ?`, now, now, now, serverID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (h *Handler) getPanelPunishmentTypes(w http.ResponseWriter, r *http.Request) {
@@ -854,7 +778,7 @@ func (h *Handler) createPunishmentType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	types := h.loadPunishmentTypes(r.Context(), srv.ID)
-	maxOrd := int32(4)
+	maxOrd := int32(17)
 	for _, t := range types {
 		if t.Ordinal != nil && *t.Ordinal > maxOrd {
 			maxOrd = *t.Ordinal
@@ -863,8 +787,15 @@ func (h *Handler) createPunishmentType(w http.ResponseWriter, r *http.Request) {
 	newOrd := maxOrd + 1
 	cust := true
 	pt := fromPunishmentTypeReq(&req, newOrd, cust)
+	if err := validateType(pt, types); err != nil {
+		httpx.WriteError(w, r, 400, err.Error())
+		return
+	}
 	types = append(types, pt)
-	h.savePunishmentTypes(r.Context(), srv.ID, types)
+	if err := h.savePunishmentTypes(r.Context(), srv.ID, types); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save punishment types")
+		return
+	}
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
 	}
@@ -888,8 +819,25 @@ func (h *Handler) updatePunishmentType(w http.ResponseWriter, r *http.Request) {
 		if t.Ordinal != nil && int(*t.Ordinal) == ord {
 			cust := t.Customizable != nil && *t.Customizable
 			updated := fromPunishmentTypeReq(&req, int32(ord), cust)
+			if ord < 18 && updated.Name != t.Name {
+				httpx.WriteError(w, r, 400, "Minecraft permission names are fixed for the built-in types")
+				return
+			}
+			if updated.AppealForm == nil {
+				updated.AppealForm = t.AppealForm
+			}
+			if updated.CustomPoints == nil {
+				updated.CustomPoints = t.CustomPoints
+			}
+			if err := validateType(updated, types); err != nil {
+				httpx.WriteError(w, r, 400, err.Error())
+				return
+			}
 			types[i] = updated
-			h.savePunishmentTypes(r.Context(), srv.ID, types)
+			if err := h.savePunishmentTypes(r.Context(), srv.ID, types); err != nil {
+				httpx.WriteError(w, r, 500, "Could not save punishment types")
+				return
+			}
 			if h.hub != nil {
 				h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
 			}
@@ -902,8 +850,16 @@ func (h *Handler) updatePunishmentType(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) resetPunishmentTypes(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	defs := defaultPunishmentTypes()
-	h.savePunishmentTypes(r.Context(), srv.ID, defs)
+	defs := catalog.Defaults()
+	for _, pt := range h.loadPunishmentTypes(r.Context(), srv.ID) {
+		if pt.GetOrdinal() >= 18 {
+			defs = append(defs, pt)
+		}
+	}
+	if err := h.savePunishmentTypes(r.Context(), srv.ID, defs); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save punishment types")
+		return
+	}
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
 	}
@@ -951,7 +907,13 @@ func (h *Handler) reorderPunishmentTypes(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	cloned := make(map[int32]*modlv1.PunishmentType, len(req.Ordinals))
+	seen := map[int32]bool{}
 	for idx, oldOrd := range req.Ordinals {
+		if seen[oldOrd] || (oldOrd != catOldOrds[idx] && (oldOrd < 18 || catOldOrds[idx] < 18)) {
+			httpx.WriteError(w, r, 400, "Minecraft slots 0–17 are fixed. Each ordinal must occur once.")
+			return
+		}
+		seen[oldOrd] = true
 		src, ok := byOrd[oldOrd]
 		if !ok || src.Category != cat || oldOrd < 6 {
 			httpx.WriteError(w, r, http.StatusBadRequest, "invalid ordinal in reorder request")
@@ -975,7 +937,10 @@ func (h *Handler) reorderPunishmentTypes(w http.ResponseWriter, r *http.Request)
 		rebuilt = append(rebuilt, pt)
 	}
 
-	h.savePunishmentTypes(r.Context(), srv.ID, rebuilt)
+	if err := h.savePunishmentTypes(r.Context(), srv.ID, rebuilt); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save punishment types")
+		return
+	}
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
 	}
@@ -990,6 +955,15 @@ func (h *Handler) deletePunishmentType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	types := h.loadPunishmentTypes(r.Context(), srv.ID)
+	if ord < 18 {
+		httpx.WriteError(w, r, 400, "This type is required by the Minecraft GUI")
+		return
+	}
+	var used bool
+	if err := h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM punishments WHERE server_id=? AND punishment_type_id=?)`, srv.ID, strconv.Itoa(ord)).Scan(&used); err != nil || used {
+		httpx.WriteError(w, r, 409, "This type is in use by punishment history")
+		return
+	}
 	var kept []*modlv1.PunishmentType
 	found := false
 	for _, t := range types {
@@ -1003,7 +977,10 @@ func (h *Handler) deletePunishmentType(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Punishment type not found")
 		return
 	}
-	h.savePunishmentTypes(r.Context(), srv.ID, kept)
+	if err := h.savePunishmentTypes(r.Context(), srv.ID, kept); err != nil {
+		httpx.WriteError(w, r, 500, "Could not save punishment types")
+		return
+	}
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
 	}
@@ -1259,7 +1236,6 @@ func (h *Handler) handleSaveErr(w http.ResponseWriter, r *http.Request, err erro
 	httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to save settings")
 }
 
-
 func (h *Handler) getAICredentials(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	client := ai.NewClient(h.cfg, h.db)
@@ -1291,6 +1267,7 @@ func (h *Handler) patchAICredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	client := ai.NewClient(h.cfg, h.db)
 	stored, _ := client.LoadStoredCredentials(r.Context(), srv.ID)
+	previous := stored
 
 	if req.Provider != nil {
 		p := strings.ToLower(strings.TrimSpace(*req.Provider))
@@ -1318,6 +1295,10 @@ func (h *Handler) patchAICredentials(w http.ResponseWriter, r *http.Request) {
 		stored.APIKey = strings.TrimSpace(*req.APIKey)
 	}
 
+	if !req.ClearKey && previous.APIKey != "" && (req.APIKey == nil || strings.TrimSpace(*req.APIKey) == "") && (previous.Provider != stored.Provider || previous.BaseURL != stored.BaseURL) {
+		httpx.WriteError(w, r, 400, "Enter the key for the new provider or endpoint")
+		return
+	}
 	b, _ := json.Marshal(stored)
 	now := httpx.NowMs()
 	_, err := h.db.ExecContext(r.Context(), `
@@ -1347,6 +1328,7 @@ func (h *Handler) testAICredentials(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	client := ai.NewClient(h.cfg, h.db)
 	creds, _ := client.ResolveCredentials(r.Context(), srv.ID)
+	previous := creds
 	var req struct {
 		Provider     *string `json:"provider"`
 		APIKey       *string `json:"apiKey"`
@@ -1368,6 +1350,10 @@ func (h *Handler) testAICredentials(w http.ResponseWriter, r *http.Request) {
 		creds.Model = strings.TrimSpace(*req.Model)
 	}
 
+	if (previous.Provider != creds.Provider || previous.BaseURL != creds.BaseURL) && (req.APIKey == nil || strings.TrimSpace(*req.APIKey) == "") {
+		httpx.WriteJSON(w, 200, map[string]any{"success": false, "error": "Enter a key to test a different provider or URL"})
+		return
+	}
 	t0 := time.Now()
 	reply, err := client.GenerateWithCredentials(r.Context(), creds, "Reply with OK.", "Connection check.")
 	latencyMs := time.Since(t0).Milliseconds()
@@ -1384,3 +1370,59 @@ func (h *Handler) testAICredentials(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func validateType(pt *modlv1.PunishmentType, all []*modlv1.PunishmentType) error {
+	ord := pt.GetOrdinal()
+	pt.Name = strings.TrimSpace(pt.Name)
+	if pt.Name == "" {
+		return fmt.Errorf("a name is required")
+	}
+	for _, other := range all {
+		if other.GetOrdinal() != ord && strings.EqualFold(strings.ReplaceAll(other.Name, " ", "-"), strings.ReplaceAll(pt.Name, " ", "-")) {
+			return fmt.Errorf("this punishment permission already exists")
+		}
+	}
+	cat := "Administrative"
+	switch {
+	case ord >= 18:
+		if pt.Category != "Social" && pt.Category != "Gameplay" {
+			return fmt.Errorf("invalid custom category")
+		}
+		cat = pt.Category
+	case ord >= 12:
+		cat = "Gameplay"
+	case ord >= 6:
+		cat = "Social"
+	}
+	if pt.Category != cat {
+		return fmt.Errorf("ordinal %d requires %s", ord, cat)
+	}
+	rows := []*modlv1.OffenseLevelDurations{pt.SingleSeverityDurations}
+	if d := pt.Durations; d != nil {
+		rows = append(rows, d.Low, d.Regular, d.Severe)
+	}
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		for _, d := range []*modlv1.DurationDetail{row.First, row.Medium, row.Habitual} {
+			if d == nil {
+				continue
+			}
+			switch d.Type {
+			case "mute", "ban":
+				if d.Value < 1 || d.Unit == "" {
+					return fmt.Errorf("specify a positive duration and unit")
+				}
+			case "permanent_mute", "permanent_ban", "kick", "warn", "blacklist":
+			default:
+				return fmt.Errorf("invalid duration type")
+			}
+			switch d.Unit {
+			case "", "minutes", "hours", "days":
+			default:
+				return fmt.Errorf("invalid duration unit")
+			}
+		}
+	}
+	return nil
+}

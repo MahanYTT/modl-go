@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"modl-go/internal/catalog"
 	"net/http"
 	"strings"
 	"time"
@@ -67,12 +68,6 @@ var basePermissions = []models.Permission{
 	{ID: "ticket.manage.hide", Name: "Hide Tickets", Description: "Hide tickets from public view", Category: "ticket", Parent: "ticket.manage"},
 	{ID: "ticket.manage.subscribe", Name: "Manage Subscriptions", Description: "Manage ticket notification subscriptions", Category: "ticket", Parent: "ticket.manage"},
 	{ID: "ticket.delete.all", Name: "Delete Tickets", Description: "Delete tickets from the system", Category: "ticket"},
-}
-
-var defaultPunishmentTypePermNames = []string{
-	"Kick", "Manual Mute", "Manual Ban", "Security Ban", "Linked Ban", "Blacklist",
-	"Chat Abuse", "Anti Social", "Targeting", "Bad Content", "Bad Username", "Bad Skin",
-	"Team Abuse", "Game Abuse", "Cheating", "Game Trading", "Account Abuse", "Systems Abuse",
 }
 
 var permissionCategories = map[string]string{
@@ -283,7 +278,9 @@ func (h *Handler) punishmentPermissions(ctx context.Context, serverID string) []
 		}
 	}
 	if len(names) == 0 {
-		names = defaultPunishmentTypePermNames
+		for _, pt := range catalog.Defaults() {
+			names = append(names, pt.Name)
+		}
 	}
 	seen := make(map[string]bool, len(names))
 	out := make([]models.Permission, 0, len(names))
@@ -530,13 +527,17 @@ func (h *Handler) updateRole(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) deleteRole(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
-	res, err := h.db.ExecContext(r.Context(), `DELETE FROM staff_roles WHERE server_id = ? AND id = ?`, srv.ID, id)
+	res, err := h.db.ExecContext(r.Context(), `DELETE FROM staff_roles WHERE server_id = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM staff WHERE server_id=? AND role_id=?)`, srv.ID, id, srv.ID, id)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to delete role")
 		return
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
+		if existing, _ := h.findRoleByID(r.Context(), srv.ID, id); existing != nil {
+			httpx.WriteError(w, r, 409, "Reassign members before deleting this role")
+			return
+		}
 		httpx.WriteError(w, r, http.StatusNotFound, "Role not found")
 		return
 	}
@@ -642,6 +643,8 @@ func (h *Handler) updateRolePermissionsV3(w http.ResponseWriter, r *http.Request
 }
 
 func (h *Handler) invalidateRoles(serverID, roleID string) {
+	now := httpx.NowMs()
+	_, _ = h.db.Exec(`UPDATE servers SET staff_permissions_updated_at=MAX(COALESCE(staff_permissions_updated_at,0)+1,?), updated_at=? WHERE id=?`, now, now, serverID)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_ROLES, roleID)
 	}

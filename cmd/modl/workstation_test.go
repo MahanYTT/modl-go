@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -206,6 +207,14 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 		t.Fatalf("ai-apply-punishment failed: code=%d out=%v", code, applyOut)
 	}
 
+	if code, _ := jsonReq(http.MethodPost, "/api/v1/panel/settings/ai-apply-punishment/"+ticketID, map[string]any{}); code != 400 {
+		t.Fatalf("expected duplicate verdict to be rejected, status %d", code)
+	}
+	code, closed := jsonReq(http.MethodGet, "/api/v1/panel/tickets/triage?status=closed&bucket=chat", nil)
+	if code != 200 || closed["total"] != float64(1) {
+		t.Fatalf("report not resolved: %v", closed)
+	}
+
 	// 5. Staff Evidence Upload + Localhost SSRF-safe Relative URL Proof Attachment + Bulk Ledger Pardon
 	var mpBuf bytes.Buffer
 	mpWriter := multipart.NewWriter(&mpBuf)
@@ -254,15 +263,34 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 	firstPunishment := ledgerOut["items"].([]any)[0].(map[string]any)
 	punishID := firstPunishment["id"].(string)
 
+	reviewURL := "/api/v1/panel/players/" + suspectUUID + "/review?typeOrdinal=" + fmt.Sprint(firstPunishment["typeOrdinal"])
+	verifyPrior := func(want float64) {
+		t.Helper()
+		code, out := jsonReq(http.MethodGet, reviewURL, nil)
+		preview, _ := out["preview"].(map[string]any)
+		if code != 200 || preview["priorOffenses"] != want {
+			t.Fatalf("prior offenses: got %v, want %v", preview, want)
+		}
+	}
+	verifyPrior(1)
+	if c, _ := jsonReq(http.MethodPost, "/api/v1/panel/punishments/ledger/bulk", map[string]any{"action": "invalid", "items": []map[string]any{{"playerUuid": suspectUUID, "punishmentId": punishID}}}); c != 400 {
+		t.Fatal("unrecognized bulk action accepted")
+	}
+	verifyPrior(1)
 	c, evOut := jsonReq(http.MethodPost, "/api/v1/panel/players/"+suspectUUID+"/punishments/"+punishID+"/evidence", map[string]any{
-		"type":        "screenshot",
-		"description": "Survival chat screenshot",
-		"fileUrl":     relURL,
+		"type": "screenshot",
+		"text": "Survival chat screenshot",
+		"url":  relURL,
 	})
 	if c != 200 {
 		t.Fatalf("attach relativeUrl evidence failed: code=%d out=%v", c, evOut)
 	}
 
+	c, profile := jsonReq(http.MethodGet, "/api/v1/panel/players/"+suspectUUID, nil)
+	stored, _ := json.Marshal(profile["punishments"])
+	if c != 200 || !bytes.Contains(stored, []byte(relURL)) || !bytes.Contains(stored, []byte(ticketID)) {
+		t.Fatal("missing proof or AI ticket link in history")
+	}
 	c, bulkPunishOut := jsonReq(http.MethodPost, "/api/v1/panel/punishments/ledger/bulk", map[string]any{
 		"action": "pardon",
 		"reason": "Appeal accepted during test",
@@ -273,6 +301,8 @@ func TestWorkstationEndpointsAndSuperAdminWorkflows(t *testing.T) {
 	if c != 200 || int(bulkPunishOut["updated"].(float64)) != 1 {
 		t.Fatalf("bulk ledger pardon failed: code=%d out=%v", c, bulkPunishOut)
 	}
+
+	verifyPrior(0)
 
 	// 6. Verify Players Directory, Command Center, Spotlight, Logs Stream & Context
 	c, pLogs := jsonReq(http.MethodGet, "/api/v1/panel/players/"+suspectUUID+"/logs", nil)
