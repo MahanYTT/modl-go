@@ -49,9 +49,12 @@ func (s *Service) CreateAppeal(ctx context.Context, srv *models.Server, req *mod
 	if !ticket.IsValidUUID(req.PlayerUuid) {
 		return nil, ticket.BadRequestError{Msg: "Invalid playerUuid"}
 	}
-	email := ticket.NormalizeEmailIfValid(req.Email)
-	if email == "" {
-		return nil, ticket.BadRequestError{Msg: "Invalid email address"}
+	var email string
+	if strings.TrimSpace(req.Email) != "" {
+		email = ticket.NormalizeEmailIfValid(req.Email)
+		if email == "" {
+			return nil, ticket.BadRequestError{Msg: "Invalid email address"}
+		}
 	}
 
 	playerUUID := ticket.NormalizeUUID(req.PlayerUuid)

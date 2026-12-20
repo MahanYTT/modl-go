@@ -449,6 +449,7 @@ type MinecraftCreateTicketRequestJSON struct {
 	Priority           string   `json:"priority"`
 	CreatedServer      string   `json:"createdServer"`
 	ReplayURL          string   `json:"replayUrl"`
+	AutomatedSource    string   `json:"automatedSource"`
 }
 
 type MinecraftClaimTicketRequestJSON struct {

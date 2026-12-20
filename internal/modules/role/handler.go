@@ -10,6 +10,7 @@ import (
 	"time"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
 	"modl-go/internal/realtime"
@@ -48,6 +49,10 @@ var basePermissions = []models.Permission{
 	{ID: "punishment.modify.note", Name: "Add Notes", Description: "Add staff notes to punishments", Category: "punishment", Parent: "punishment.modify"},
 	{ID: "punishment.modify.evidence", Name: "Manage Evidence", Description: "Add and view evidence on punishments", Category: "punishment", Parent: "punishment.modify"},
 	{ID: "punishment.modify.options", Name: "Toggle Options", Description: "Toggle alt-blocking and stat-wipe options", Category: "punishment", Parent: "punishment.modify"},
+	{ID: "punishment.modify.tickets", Name: "Manage Punishment Tickets", Description: "Attach and detach tickets on punishments", Category: "punishment", Parent: "punishment.modify"},
+	{ID: "player.note", Name: "Add Player Notes", Description: "Add internal staff notes to player profiles", Category: "punishment"},
+	{ID: "player.warn", Name: "Warn Players", Description: "Issue visible warnings to players", Category: "punishment"},
+	{ID: "replay.share", Name: "Share Replays", Description: "Create and revoke public replay share links", Category: "staff"},
 	{ID: "staff.chat.toggle", Name: "Toggle Chat", Description: "Toggle server chat on/off", Category: "staff"},
 	{ID: "staff.chat.clear", Name: "Clear Chat", Description: "Clear server chat", Category: "staff"},
 	{ID: "staff.chat.slow", Name: "Slow Chat", Description: "Set slow mode on server chat", Category: "staff"},
@@ -120,6 +125,7 @@ func (h *Handler) RegisterMinecraftV3Routes(r chi.Router) {
 		r.Get("/", h.getAllMinecraftRolesV3)
 		r.Get("/{id}", h.getMinecraftRoleV3)
 		r.Patch("/{id}/permissions", h.updateRolePermissionsV3)
+		r.Put("/{id}/permissions", h.updateRolePermissionsV3Put)
 	})
 }
 
@@ -601,6 +607,48 @@ func (h *Handler) updateRolePermissionsV1(w http.ResponseWriter, r *http.Request
 func (h *Handler) getAllMinecraftRolesV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	roles, _ := h.EnsureDefaultRoles(r.Context(), srv.ID)
+	if httpx.IsV3Plugin(r) {
+		pbRoles := make([]*modlv3.MinecraftRole, 0, len(roles))
+		for _, rl := range roles {
+			pbRoles = append(pbRoles, &modlv3.MinecraftRole{
+				Id:          rl.ID,
+				Name:        rl.Name,
+				Description: rl.Description,
+				Permissions: rl.Permissions,
+				IsDefault:   rl.IsDefault,
+				Order:       int32(rl.Order),
+				CreatedAt:   timestamppb.New(time.UnixMilli(rl.CreatedAt)),
+				UpdatedAt:   timestamppb.New(time.UnixMilli(rl.UpdatedAt)),
+			})
+		}
+		catalog := make([]*modlv3.MinecraftPermission, 0, len(basePermissions)+20)
+		for _, p := range basePermissions {
+			item := &modlv3.MinecraftPermission{
+				Id:             p.ID,
+				Name:           p.Name,
+				Category:       p.Category,
+				SuperAdminOnly: p.SuperAdminOnly,
+			}
+			if p.Parent != "" {
+				par := p.Parent
+				item.ParentId = &par
+			}
+			catalog = append(catalog, item)
+		}
+		for _, p := range h.punishmentPermissions(r.Context(), srv.ID) {
+			catalog = append(catalog, &modlv3.MinecraftPermission{
+				Id:       p.ID,
+				Name:     p.Name,
+				Category: p.Category,
+			})
+		}
+		httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftRoleListResponse{
+			Status:            200,
+			Roles:             pbRoles,
+			PermissionCatalog: catalog,
+		})
+		return
+	}
 	pb := make([]*modlv1.MinecraftRole, 0, len(roles))
 	for _, rl := range roles {
 		pb = append(pb, toProtoMinecraftRole(&rl))
@@ -642,11 +690,69 @@ func (h *Handler) updateRolePermissionsV3(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (h *Handler) updateRolePermissionsV3Put(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	id := chi.URLParam(r, "id")
+	var req modlv3.UpdateRolePermissionsRequest
+	if err := httpx.ReadProto(r, &req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	rl, err := h.findRoleByID(r.Context(), srv.ID, id)
+	if err != nil || rl == nil {
+		httpx.WriteProto(w, r, http.StatusNotFound, &modlv3.MinecraftRoleMutationResponse{Status: 404, Success: false, Message: "Role not found"})
+		return
+	}
+	permSet := make(map[string]bool, len(rl.Permissions)+len(req.Grant))
+	ordered := make([]string, 0, len(rl.Permissions)+len(req.Grant))
+	for _, p := range rl.Permissions {
+		p = strings.TrimSpace(p)
+		if p != "" && !permSet[p] {
+			permSet[p] = true
+			ordered = append(ordered, p)
+		}
+	}
+	for _, g := range req.Grant {
+		g = strings.TrimSpace(g)
+		if g == "" || isSuperAdminOnlyPerm(g) || permSet[g] {
+			continue
+		}
+		permSet[g] = true
+		ordered = append(ordered, g)
+	}
+	revokeSet := make(map[string]bool, len(req.Revoke))
+	for _, rv := range req.Revoke {
+		rv = strings.TrimSpace(rv)
+		if rv != "" {
+			revokeSet[rv] = true
+		}
+	}
+	nextPerms := make([]string, 0, len(ordered))
+	for _, p := range ordered {
+		if !revokeSet[p] {
+			nextPerms = append(nextPerms, p)
+		}
+	}
+	rl.Permissions = filterGrantable(nextPerms)
+	rl.UpdatedAt = httpx.NowMs()
+	if err := h.upsertRole(r.Context(), rl); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update role permissions")
+		return
+	}
+	h.invalidateRoles(srv.ID, rl.ID)
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftRoleMutationResponse{
+		Status:  200,
+		Success: true,
+		Message: "Role permissions updated",
+	})
+}
+
 func (h *Handler) invalidateRoles(serverID, roleID string) {
 	now := httpx.NowMs()
 	_, _ = h.db.Exec(`UPDATE servers SET staff_permissions_updated_at=MAX(COALESCE(staff_permissions_updated_at,0)+1,?), updated_at=? WHERE id=?`, now, now, serverID)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_ROLES, roleID)
+		h.hub.PublishPermissionInvalidated(serverID, "", "")
 	}
 }
 

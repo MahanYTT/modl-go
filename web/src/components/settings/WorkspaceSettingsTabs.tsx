@@ -1229,6 +1229,8 @@ export function AccountSecurityTab() {
   const [addingPasskey, setAddingPasskey] = useState(false);
 
   const [sessions, setSessions] = useState<any[]>([]);
+  const [linkCode, setLinkCode] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [linkBusy, setLinkBusy] = useState(false);
 
   const loadSecurity = () => {
     apiFetch<any>('/v1/panel/auth/security-status')
@@ -1311,6 +1313,37 @@ export function AccountSecurityTab() {
     }
   };
 
+  const handleGenerateMinecraftLink = async () => {
+    setLinkBusy(true);
+    try {
+      const res = await apiFetch<any>('/v1/panel/account/minecraft-link', {
+        method: 'POST',
+      });
+      if (res?.code) {
+        setLinkCode({ code: String(res.code), expiresAt: String(res.expiresAt || '') });
+        toast({ title: 'Minecraft link code generated', description: 'Run /modl link in-game within 10 minutes.' });
+      }
+    } catch (err: any) {
+      toast({ title: 'Could not generate link code', description: err?.message, tone: 'error' });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleUnlinkMinecraft = async () => {
+    setLinkBusy(true);
+    try {
+      await apiFetch('/v1/panel/account/minecraft-link', { method: 'DELETE' });
+      setLinkCode(null);
+      await refreshAuth();
+      toast({ title: 'Minecraft account unlinked' });
+    } catch (err: any) {
+      toast({ title: 'Unlink failed', description: err?.message, tone: 'error' });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Profile Identity */}
@@ -1360,6 +1393,75 @@ export function AccountSecurityTab() {
             Update Name
           </PillButton>
         </form>
+      </GlassPanel>
+
+      {/* Minecraft In-Game Link (Modl v3 /modl link & /modl panel) */}
+      <GlassPanel className="p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Server className="h-4 w-4 text-emerald-400" />
+            <h3 className="text-sm font-semibold text-white">
+              Minecraft Account &amp; In-Game Login
+            </h3>
+          </div>
+          <StatusPill tone={user?.minecraftUuid ? 'emerald' : 'amber'}>
+            {user?.minecraftUuid
+              ? `Linked: ${user?.minecraftUsername || user.minecraftUuid}`
+              : 'Not Linked'}
+          </StatusPill>
+        </div>
+
+        <p className="text-xs text-[#8993a8]">
+          Link your Minecraft account to sync in-game staff permissions and open the panel directly via{' '}
+          <span className="font-mono text-indigo-300">/modl panel</span>.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <PillButton
+            variant="primary"
+            size="sm"
+            loading={linkBusy}
+            icon={<KeyRound className="h-3.5 w-3.5" />}
+            onClick={handleGenerateMinecraftLink}
+          >
+            {user?.minecraftUuid ? 'Relink via /modl link' : 'Generate /modl link Code'}
+          </PillButton>
+          {user?.minecraftUuid && (
+            <PillButton
+              variant="danger"
+              size="sm"
+              loading={linkBusy}
+              icon={<Trash2 className="h-3.5 w-3.5" />}
+              onClick={handleUnlinkMinecraft}
+            >
+              Unlink Account
+            </PillButton>
+          )}
+        </div>
+
+        {linkCode && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5">
+            <div className="space-y-0.5">
+              <div className="text-[11px] text-emerald-300 font-medium">
+                Run this command in-game (expires in 10 min):
+              </div>
+              <code className="font-mono text-xs text-white select-all">
+                /modl link {linkCode.code}
+              </code>
+            </div>
+            <PillButton
+              variant="ghost"
+              size="xs"
+              icon={<Copy className="h-3 w-3" />}
+              onClick={() => {
+                navigator.clipboard?.writeText(`/modl link ${linkCode.code}`);
+                toast({ title: 'Command copied to clipboard' });
+              }}
+            >
+              Copy
+            </PillButton>
+          </div>
+        )}
       </GlassPanel>
 
       {/* Password & Passkeys Grid */}

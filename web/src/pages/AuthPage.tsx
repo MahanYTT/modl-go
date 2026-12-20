@@ -241,19 +241,15 @@ export function AuthPage({
     setError(null);
     setBusy(true);
     try {
+      const pw = adminPassword.trim();
       await apiFetch('/v1/public/staff/invitations/accept', {
         method: 'POST',
         body: {
           token: queryToken,
           username: inviteUsername.trim(),
+          ...(pw.length >= 8 ? { password: pw } : {}),
         },
       });
-      if (adminPassword.trim().length >= 8) {
-        await apiFetch('/v1/panel/auth/password', {
-          method: 'POST',
-          body: { newPassword: adminPassword },
-        }).catch(() => {});
-      }
       await refreshAuth();
       toast({ title: 'Staff invitation accepted' });
       navigate('/');

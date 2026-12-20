@@ -1337,7 +1337,11 @@ func (s *Service) ProcessQuickResponse(ctx context.Context, srv *models.Server, 
 // --- Minecraft Ticket & Report Service Methods ---
 
 func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server, req MinecraftCreateTicketRequestJSON, forceUnfinished bool) (*Ticket, error) {
-	if !IsValidUUID(req.CreatorUUID) {
+	autoSrc := strings.TrimSpace(req.AutomatedSource)
+	if autoSrc == "" && !IsValidUUID(req.CreatorUUID) {
+		return nil, BadRequestError{Msg: "Invalid creatorUuid"}
+	}
+	if strings.TrimSpace(req.CreatorUUID) != "" && !IsValidUUID(req.CreatorUUID) {
 		return nil, BadRequestError{Msg: "Invalid creatorUuid"}
 	}
 	if strings.TrimSpace(req.ReportedPlayerUUID) != "" && !IsValidUUID(req.ReportedPlayerUUID) {
@@ -1355,7 +1359,11 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 	now := httpx.NowMs()
 	creatorName := strings.TrimSpace(req.CreatorName)
 	if creatorName == "" {
-		creatorName = "Player"
+		if autoSrc != "" {
+			creatorName = autoSrc
+		} else {
+			creatorName = "Player"
+		}
 	}
 	subject := strings.TrimSpace(req.Subject)
 	if subject == "" {
@@ -1383,19 +1391,36 @@ func (s *Service) CreateMinecraftTicket(ctx context.Context, srv *models.Server,
 	if strings.TrimSpace(req.CreatedServer) != "" {
 		data["createdServer"] = strings.TrimSpace(req.CreatedServer)
 	}
+	if autoSrc != "" {
+		data["automatedSource"] = autoSrc
+	}
+	if strings.TrimSpace(req.ReplayURL) != "" {
+		data["replayUrl"] = strings.TrimSpace(req.ReplayURL)
+	}
 
-	tags := make([]string, 0, len(req.Tags))
+	tags := make([]string, 0, len(req.Tags)+1)
+	seenTag := make(map[string]bool, len(req.Tags)+1)
 	for _, tg := range req.Tags {
-		if strings.TrimSpace(tg) != "" {
-			tags = append(tags, strings.TrimSpace(tg))
+		tg = strings.TrimSpace(tg)
+		if tg != "" && !seenTag[strings.ToLower(tg)] {
+			seenTag[strings.ToLower(tg)] = true
+			tags = append(tags, tg)
 		}
+	}
+	if autoSrc != "" && !seenTag["anticheat"] {
+		tags = append(tags, "anticheat")
+	}
+
+	creatorUUID := ""
+	if strings.TrimSpace(req.CreatorUUID) != "" {
+		creatorUUID = NormalizeUUID(req.CreatorUUID)
 	}
 
 	t := &Ticket{
 		ServerID:           srv.ID,
 		Type:               cat,
 		Subject:            subject,
-		CreatorUUID:        NormalizeUUID(req.CreatorUUID),
+		CreatorUUID:        creatorUUID,
 		CreatorName:        creatorName,
 		ReportedPlayer:     strings.TrimSpace(req.ReportedPlayerName),
 		ReportedPlayerUUID: NormalizeUUID(req.ReportedPlayerUUID),

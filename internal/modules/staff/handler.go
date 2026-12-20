@@ -11,6 +11,7 @@ import (
 	"time"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/config"
 	"modl-go/internal/email"
 	"modl-go/internal/httpx"
@@ -19,6 +20,7 @@ import (
 	"modl-go/internal/realtime"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type Handler struct {
@@ -66,6 +68,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 func (h *Handler) RegisterPublicRoutes(r chi.Router) {
 	r.Route("/staff", func(r chi.Router) {
 		r.Get("/invitations/accept", h.acceptInvitationGet)
+		r.Post("/invitations/inspect", h.inspectInvitationPost)
 		r.Post("/invitations/accept", h.acceptInvitationPost)
 		r.Post("/2fa/verify/{token}", h.verify2FAToken)
 	})
@@ -86,6 +89,7 @@ func (h *Handler) RegisterMinecraftV3Routes(r chi.Router) {
 		r.Get("/", h.getMinecraftStaffV3)
 		r.Get("/permissions", h.getMinecraftStaffPermsV3)
 		r.Patch("/{id}/role", h.updateMinecraftStaffRoleV3)
+		r.Put("/{id}/role", h.updateMinecraftStaffRoleV3Put)
 		r.Post("/disconnect", h.staffDisconnectV3)
 	})
 }
@@ -479,25 +483,64 @@ func (h *Handler) acceptInvitationGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) inspectInvitationPost(w http.ResponseWriter, r *http.Request) {
+	var req modlv3.InspectInvitationRequest
+	if err := httpx.ReadProto(r, &req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
+		return
+	}
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
+		return
+	}
+	srv := httpx.GetServer(r)
+	var em string
+	var exp int64
+	err := h.db.QueryRowContext(r.Context(), `SELECT email, expires_at FROM invitations WHERE server_id = ? AND token = ? LIMIT 1`, srv.ID, token).Scan(&em, &exp)
+	if err != nil || exp < httpx.NowMs() {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired invitation.")
+		return
+	}
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.InspectInvitationResponse{
+		Email:  em,
+		Method: modlv3.SignInMethod_SIGN_IN_METHOD_PASSWORD,
+	})
+}
+
 func (h *Handler) acceptInvitationPost(w http.ResponseWriter, r *http.Request) {
 	tok := strings.TrimSpace(r.URL.Query().Get("token"))
 	var desiredUsername string
+	var desiredPassword string
 	if r.Body != nil {
-		var body struct {
-			Token    string `json:"token"`
-			Username string `json:"username"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
-			if tok == "" {
-				tok = strings.TrimSpace(body.Token)
+		ct := strings.ToLower(r.Header.Get("Content-Type"))
+		if strings.Contains(ct, "application/x-protobuf") || strings.Contains(ct, "application/protobuf") {
+			var req modlv3.AcceptInvitationRequest
+			if err := httpx.ReadProto(r, &req); err == nil {
+				if tok == "" {
+					tok = strings.TrimSpace(req.Token)
+				}
+				desiredPassword = req.GetPassword()
 			}
-			desiredUsername = strings.TrimSpace(body.Username)
+		} else {
+			var body struct {
+				Token    string `json:"token"`
+				Username string `json:"username"`
+				Password string `json:"password"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+				if tok == "" {
+					tok = strings.TrimSpace(body.Token)
+				}
+				desiredUsername = strings.TrimSpace(body.Username)
+				desiredPassword = body.Password
+			}
 		}
 	}
-	h.acceptInvitationInternal(w, r, tok, desiredUsername)
+	h.acceptInvitationInternal(w, r, tok, desiredUsername, desiredPassword)
 }
 
-func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Request, token string, desiredUsername string) {
+func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Request, token string, desiredUsername string, desiredPassword string) {
 	if strings.TrimSpace(token) == "" {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
 		return
@@ -524,6 +567,12 @@ func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to accept invitation")
 		return
+	}
+	if len(desiredPassword) >= 8 {
+		if hashed, herr := bcrypt.GenerateFromPassword([]byte(desiredPassword), bcrypt.DefaultCost); herr == nil {
+			_, _ = h.db.ExecContext(r.Context(), `UPDATE staff SET password_hash = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
+				string(hashed), now, srv.ID, strings.ToLower(strings.TrimSpace(em)))
+		}
 	}
 	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM invitations WHERE id = ?`, id)
 	h.touchPermissionsTimestamp(r.Context(), srv.ID)
@@ -787,6 +836,26 @@ func (h *Handler) updateMinecraftStaffRoleV3(w http.ResponseWriter, r *http.Requ
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftStaffOperationResponse{Status: 200, Success: true})
 }
 
+func (h *Handler) updateMinecraftStaffRoleV3Put(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	id := decodedParam(r, "id")
+	var req modlv3.MinecraftUpdateStaffRoleRequest
+	if err := httpx.ReadProto(r, &req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	rID := h.resolveRoleID(r.Context(), srv.ID, req.Role)
+	res, _ := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND (id = ? OR assigned_minecraft_uuid = ?)`,
+		rID, httpx.NowMs(), srv.ID, id, id)
+	if n, _ := res.RowsAffected(); n == 0 {
+		httpx.WriteProto(w, r, http.StatusNotFound, &modlv3.MinecraftStaffOperationResponse{Status: 404, Success: false})
+		return
+	}
+	h.touchPermissionsTimestamp(r.Context(), srv.ID)
+	h.invalidateStaff(srv.ID, id)
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftStaffOperationResponse{Status: 200, Success: true})
+}
+
 func (h *Handler) staffDisconnectV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	var req modlv1.StaffDisconnectRequest
@@ -856,5 +925,6 @@ func (h *Handler) verify2FAToken(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) invalidateStaff(serverID, staffID string) {
 	if h.hub != nil {
 		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_STAFF, staffID)
+		h.hub.PublishPermissionInvalidated(serverID, staffID, "")
 	}
 }

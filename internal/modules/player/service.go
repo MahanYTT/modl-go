@@ -12,6 +12,7 @@ import (
 	"time"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/config"
 	"modl-go/internal/discord"
 	"modl-go/internal/httpx"
@@ -309,6 +310,9 @@ var clientSettableDataKeys = map[string]bool{
 }
 
 func (svc *Service) CreatePunishment(ctx context.Context, srv *models.Server, rawUUID string, req CreatePunishmentInput, isMinecraft bool) (string, int, string) {
+	if req.Duration != nil && *req.Duration > MaxPunishmentDurationMs {
+		return "", 400, "duration exceeds maximum allowed limit"
+	}
 	if len(req.Reason) > MaxReasonLength {
 		return "", 400, fmt.Sprintf("reason must be at most %d characters", MaxReasonLength)
 	}
@@ -1697,6 +1701,7 @@ func (svc *Service) ToSimplePunishment(pun *Punishment, typesByOrd map[int]Punis
 		IssuerName:        resolveIssuer(pun.IssuerID, pun.IssuerName, resolvedIssuers),
 		IssuedAt:          pun.IssuedMs,
 		PlayerDescription: playerDesc,
+		Silent:            pun.Silent || pun.DataBool(PunishmentKeySilent),
 		Modifications:     mods,
 	}
 }
@@ -2452,6 +2457,7 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 	svc.store.UpdateServerActivity(ctx, srv.ID, nowMs, nil)
 	svc.store.UpsertServerInstanceSnapshot(ctx, srv.ID, serverName, 0, platformType, serverVersion, clientIP, pluginVersion, nowMs)
 
+	isV3 := strings.HasPrefix(strings.TrimSpace(pluginVersion), "3.")
 	rtURL := ""
 	if svc.cfg.RealtimeEnabled && strings.TrimSpace(svc.cfg.ModlDomain) != "" {
 		scheme := "wss"
@@ -2460,32 +2466,54 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 		}
 		rtURL = scheme + "://" + strings.TrimSpace(svc.cfg.ModlDomain) + "/v1/realtime/ws"
 	}
-	rtEnabled := svc.cfg.RealtimeEnabled && rtURL != ""
+	rtEnabled := svc.cfg.RealtimeEnabled && (rtURL != "" || isV3)
 	var rtURLVal any
 	var topics []string
 	if rtEnabled {
-		rtURLVal = rtURL
-		topics = []string{
-			"TOPIC_MINECRAFT_PERMISSIONS",
-			"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
-			"TOPIC_MINECRAFT_PUNISHMENTS",
-			"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
-			"TOPIC_MINECRAFT_STAFF_2FA",
-			"TOPIC_MINECRAFT_MIGRATION_TASKS",
+		if isV3 {
+			topics = []string{
+				"TOPIC_MINECRAFT_PERMISSIONS",
+				"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
+				"TOPIC_MINECRAFT_STAFF_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_PUNISHMENTS",
+				"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_STAFF_2FA",
+				"TOPIC_MINECRAFT_FEATURE_SETTINGS",
+				"TOPIC_NETWORK_MODERATION",
+				"TOPIC_NETWORK_MEMBER_ACTIONS",
+				"TOPIC_NETWORK_REPLAY_CAPTURE",
+				"TOPIC_NETWORK_ROSTER",
+			}
+		} else {
+			rtURLVal = rtURL
+			topics = []string{
+				"TOPIC_MINECRAFT_PERMISSIONS",
+				"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
+				"TOPIC_MINECRAFT_PUNISHMENTS",
+				"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_STAFF_2FA",
+				"TOPIC_MINECRAFT_MIGRATION_TASKS",
+			}
 		}
 	} else {
 		topics = []string{}
 	}
 
-	return map[string]any{
-		"panelUrl":                "https://" + srv.CustomDomain,
+	resp := map[string]any{
+		"panelUrl":                panelURLForServer(srv),
 		"timestamp":               now.Format(time.RFC3339Nano),
 		"serverInstanceId":        NewShortID() + "-" + NewShortID(),
 		"realtimeEnabled":         rtEnabled,
-		"realtimeUrl":             rtURLVal,
 		"realtimeProtocolVersion": realtime.ProtocolVersion,
 		"realtimeTopics":          topics,
+		"modlVersion":             httpx.ModlServerVersion,
+		"networkHub":              true,
+		"serverKeyName":           srv.ServerName,
 	}
+	if !isV3 {
+		resp["realtimeUrl"] = rtURLVal
+	}
+	return resp
 }
 
 func (svc *Service) ApplyPresence(ctx context.Context, srv *models.Server, onlinePlayers []SyncOnlinePlayerInput, serverName string) {
@@ -2989,10 +3017,10 @@ func (svc *Service) publishPunishmentIssued(ctx context.Context, srv *models.Ser
 	typesByOrd := indexTypesByOrdinal(svc.store.GetPunishmentTypes(ctx, srv.ID))
 	resolved := svc.store.ResolveIssuerNames(ctx, srv.ID, collectIssuerIDs(pun))
 	sp := svc.ToSimplePunishment(pun, typesByOrd, resolved)
-	svc.hub.PushPunishments(srv.ID, []*modlv1.SyncPendingPunishment{{
+	svc.hub.PushPunishmentsV3(srv.ID, []*modlv3.SyncPendingPunishment{{
 		MinecraftUuid: pl.MinecraftUUID,
 		Username:      pl.LatestUsername(),
-		Punishment:    toSimplePunishmentProto(sp),
+		Punishment:    toSimplePunishmentV3Proto(sp),
 	}}, nil)
 }
 

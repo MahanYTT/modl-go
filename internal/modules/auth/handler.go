@@ -26,14 +26,25 @@ import (
 )
 
 type Handler struct {
-	db     *sql.DB
-	cfg    *config.Config
-	mailer *email.Sender
-	roles  *role.Handler
+	db           *sql.DB
+	cfg          *config.Config
+	mailer       *email.Sender
+	roles        *role.Handler
+	loginLimiter *httpx.AuthRateLimiter
+	codeLimiter  *httpx.AuthRateLimiter
+	linkLimiter  *httpx.AuthRateLimiter
 }
 
 func NewHandler(db *sql.DB, cfg *config.Config, mailer *email.Sender, roles *role.Handler) *Handler {
-	return &Handler{db: db, cfg: cfg, mailer: mailer, roles: roles}
+	return &Handler{
+		db:           db,
+		cfg:          cfg,
+		mailer:       mailer,
+		roles:        roles,
+		loginLimiter: httpx.NewAuthRateLimiter(20, 5*time.Minute),
+		codeLimiter:  httpx.NewAuthRateLimiter(8, 5*time.Minute),
+		linkLimiter:  httpx.NewAuthRateLimiter(12, 5*time.Minute),
+	}
 }
 
 func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
@@ -42,6 +53,7 @@ func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
 	r.Post("/send-email-code", h.sendEmailCode)
 	r.Post("/verify-email-code", h.verifyEmailCode)
 	r.Post("/login-password", h.loginPassword)
+	r.Post("/link", h.consumeLoginLink)
 	r.Post("/password", h.updatePassword)
 	r.Get("/security-status", h.getSecurityStatus)
 	r.Post("/logout", h.logout)
@@ -104,6 +116,10 @@ func (h *Handler) loginPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	em := strings.ToLower(strings.TrimSpace(body.Email))
 	pw := body.Password
+	if !h.loginLimiter.Allow("pw:" + httpx.GetClientIP(r) + ":" + em) {
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "Too many sign-in attempts; please wait a few minutes")
+		return
+	}
 	if em == "" || pw == "" || !h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
 		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{
 			Success: false,
@@ -305,6 +321,10 @@ func (h *Handler) sendEmailCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	em := strings.ToLower(strings.TrimSpace(req.Email))
+	if !h.codeLimiter.Allow("otp-send:" + httpx.GetClientIP(r) + ":" + em) {
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "Too many verification code requests; please wait a few minutes")
+		return
+	}
 	if h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
 		code := httpx.GenerateNumericCode(6)
 		hash := httpx.HashOneTimeCode(code, h.cfg.AuthCodeHashSecret)
@@ -331,6 +351,10 @@ func (h *Handler) verifyEmailCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	em := strings.ToLower(strings.TrimSpace(req.Email))
+	if !h.loginLimiter.Allow("otp-verify:" + httpx.GetClientIP(r) + ":" + em) {
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "Too many verification attempts; please wait a few minutes")
+		return
+	}
 	var hash string
 	var attempts int
 	var exp int64

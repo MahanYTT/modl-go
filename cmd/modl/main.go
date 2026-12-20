@@ -220,6 +220,7 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 	root.Use(httpx.CORSMiddleware(cfg))
 
 	// Serve API at both /v1|/v2|/v3 (Minecraft plugin & direct API) and /api/v1|/api/v2|/api/v3 (panel SPA default)
+	root.Get("/auth/link", authH.ServeLoginLinkPage)
 	root.Mount("/api", http.StripPrefix("/api", apiRouter))
 	root.HandleFunc("/v1", apiRouter.ServeHTTP)
 	root.HandleFunc("/v1/*", apiRouter.ServeHTTP)
@@ -296,6 +297,7 @@ func buildAPIRouter(
 	hub *realtime.Hub,
 ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(httpx.MaxBodyBytesMiddleware(16 << 20))
 	r.Use(httpx.OriginCSRFMiddleware(cfg))
 
 	// Health & Realtime WebSocket
@@ -310,6 +312,7 @@ func buildAPIRouter(
 		r.Use(auditH.RecordPanelWrites)
 
 		r.Route("/auth", authH.RegisterPanelAuthRoutes)
+		authH.RegisterPanelAccountRoutes(r)
 
 		serverH.RegisterPanelRoutes(r)
 		roleH.RegisterPanelRoutes(r)
@@ -356,7 +359,9 @@ func buildAPIRouter(
 	// Minecraft V1 routes (/v1/minecraft/*)
 	r.Route("/v1/minecraft", func(r chi.Router) {
 		r.Use(httpx.ApiKeyMiddleware(serverH))
+		r.Use(httpx.V3CompatHeadersMiddleware())
 
+		authH.RegisterMinecraftPanelRoutes(r)
 		roleH.RegisterMinecraftV1Routes(r)
 		staffH.RegisterMinecraftV1Routes(r)
 		settingsH.RegisterMinecraftV1Routes(r)
@@ -369,12 +374,14 @@ func buildAPIRouter(
 	// Minecraft V2 routes (/v2/minecraft/*)
 	r.Route("/v2/minecraft", func(r chi.Router) {
 		r.Use(httpx.ApiKeyMiddleware(serverH))
+		r.Use(httpx.V3CompatHeadersMiddleware())
 		playerH.RegisterMinecraftV2Routes(r)
 	})
 
 	// Minecraft V3 Protobuf routes (/v3/minecraft/*)
 	r.Route("/v3/minecraft", func(r chi.Router) {
 		r.Use(httpx.ApiKeyMiddleware(serverH))
+		r.Use(httpx.V3CompatHeadersMiddleware())
 
 		roleH.RegisterMinecraftV3Routes(r)
 		staffH.RegisterMinecraftV3Routes(r)

@@ -62,12 +62,29 @@ func runIdempotentMigrations(database *sql.DB) error {
 		}
 	}
 
-	extraIndexes := []string{
+	extraDDL := []string{
 		`CREATE INDEX IF NOT EXISTS idx_chat_logs_server_name_ts ON chat_logs(server_id, server_name, timestamp DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_command_logs_server_name_ts ON command_logs(server_id, server_name, timestamp DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_reported_uuid ON tickets(server_id, reported_player_uuid, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS minecraft_link_codes (
+			code_hash TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL,
+			email TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mc_link_codes_server_email ON minecraft_link_codes(server_id, email)`,
+		`CREATE TABLE IF NOT EXISTS panel_login_tokens (
+			token_hash TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL,
+			email TEXT NOT NULL,
+			minecraft_uuid TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_panel_login_tokens_server ON panel_login_tokens(server_id, expires_at)`,
 	}
-	for _, stmt := range extraIndexes {
+	for _, stmt := range extraDDL {
 		if _, err := database.Exec(stmt); err != nil {
 			return err
 		}

@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	LinkedBanTypeOrdinal = 4
-	SystemIssuer         = "System"
-	MaxReasonLength      = 1000
-	MaxNoteLength        = 4000
-	MaxChatBatchEntries  = 500
-	MaxSearchQueryLen    = 200
+	LinkedBanTypeOrdinal    = 4
+	SystemIssuer            = "System"
+	MaxReasonLength         = 1000
+	MaxNoteLength           = 4000
+	MaxChatBatchEntries     = 500
+	MaxSearchQueryLen       = 200
+	MaxPunishmentDurationMs = int64(31557600000000) // 1000 years (v3 proto upper bound)
 )
 
 var (
@@ -263,6 +264,7 @@ type NoteEntry struct {
 	DateMs     int64  `json:"date"`
 	IssuerName string `json:"issuerName,omitempty"`
 	IssuerID   string `json:"issuerId,omitempty"`
+	Kind       string `json:"kind,omitempty"`
 }
 
 type PunishmentModification struct {
@@ -802,6 +804,7 @@ type SimplePunishmentView struct {
 	IssuerName        string                    `json:"issuerName"`
 	IssuedAt          int64                     `json:"issuedAt"`
 	PlayerDescription *string                   `json:"playerDescription"`
+	Silent            bool                      `json:"silent,omitempty"`
 	Modifications     []SimplePunishmentModView `json:"modifications"`
 }
 
