@@ -451,21 +451,53 @@ func (h *Handler) resendInvitation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) acceptInvitationGet(w http.ResponseWriter, r *http.Request) {
-	h.acceptInvitationInternal(w, r, r.URL.Query().Get("token"))
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
+		return
+	}
+	srv := httpx.GetServer(r)
+	var id, em, roleID string
+	var exp int64
+	err := h.db.QueryRowContext(r.Context(), `SELECT id, email, role_id, expires_at FROM invitations WHERE server_id = ? AND token = ? LIMIT 1`, srv.ID, token).Scan(&id, &em, &roleID, &exp)
+	if err != nil || exp < httpx.NowMs() {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired invitation.")
+		return
+	}
+	username := strings.Split(em, "@")[0]
+	roleName := h.roleNameMap(r.Context(), srv.ID)[roleID]
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"valid":    true,
+		"email":    em,
+		"username": username,
+		"role":     roleName,
+		"staffMember": map[string]any{
+			"email":    em,
+			"username": username,
+			"role":     roleName,
+		},
+	})
 }
 
 func (h *Handler) acceptInvitationPost(w http.ResponseWriter, r *http.Request) {
-	tok := r.URL.Query().Get("token")
-	if tok == "" {
-		var req modlv1.AcceptInvitationRequest
-		if err := httpx.ReadProto(r, &req); err == nil {
-			tok = req.Token
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	var desiredUsername string
+	if r.Body != nil {
+		var body struct {
+			Token    string `json:"token"`
+			Username string `json:"username"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			if tok == "" {
+				tok = strings.TrimSpace(body.Token)
+			}
+			desiredUsername = strings.TrimSpace(body.Username)
 		}
 	}
-	h.acceptInvitationInternal(w, r, tok)
+	h.acceptInvitationInternal(w, r, tok, desiredUsername)
 }
 
-func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Request, token string) {
+func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Request, token string, desiredUsername string) {
 	if strings.TrimSpace(token) == "" {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
 		return
@@ -479,11 +511,14 @@ func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	now := httpx.NowMs()
-	username := strings.Split(em, "@")[0]
+	username := strings.TrimSpace(desiredUsername)
+	if username == "" {
+		username = strings.Split(em, "@")[0]
+	}
 	_, err = h.db.ExecContext(r.Context(), `
 		INSERT INTO staff (id, server_id, email, username, role_id, language, date_format, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, 'en', 'MM/dd/yyyy', ?, ?)
-		ON CONFLICT(server_id, email) DO UPDATE SET role_id=excluded.role_id, updated_at=excluded.updated_at`,
+		ON CONFLICT(server_id, email) DO UPDATE SET username=excluded.username, role_id=excluded.role_id, updated_at=excluded.updated_at`,
 		httpx.NewID(), srv.ID, em, username, roleID, now, now,
 	)
 	if err != nil {
@@ -493,6 +528,22 @@ func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Reques
 	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM invitations WHERE id = ?`, id)
 	h.touchPermissionsTimestamp(r.Context(), srv.ID)
 	h.invalidateStaff(srv.ID, "")
+
+	// Establish an authenticated panel session so the staff member lands logged-in
+	// and any immediate optional password setup call succeeds.
+	durSec := h.cfg.SessionDurationSec
+	if durSec <= 0 {
+		durSec = 7 * 24 * 3600
+	}
+	sessID := httpx.RandomToken(32)
+	if _, sessErr := h.db.ExecContext(r.Context(), `
+		INSERT INTO sessions (id, server_id, email, created_at, expires_at, ip_address, user_agent)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sessID, srv.ID, strings.ToLower(strings.TrimSpace(em)), now, now+durSec*1000, httpx.GetClientIP(r), r.UserAgent(),
+	); sessErr == nil {
+		http.SetCookie(w, httpx.CreateSessionCookie(h.cfg, sessID))
+	}
+
 	roleName := h.roleNameMap(r.Context(), srv.ID)[roleID]
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.AcceptInvitationResponse{
 		Message: "Invitation accepted successfully.",

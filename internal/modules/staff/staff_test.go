@@ -34,7 +34,7 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 	defer sqlDB.Close()
 
 	srv := &models.Server{ID: "srv1", ServerName: "TestSMP", CustomDomain: "test.local", AdminEmail: "owner@test.local", APIKey: "modl_k1"}
-	cfg := &config.Config{SingleTenant: true}
+	cfg := &config.Config{SingleTenant: true, SessionCookieName: "modl_session", SessionDurationSec: 3600}
 	rh := role.NewHandler(sqlDB, nil)
 	sh := staff.NewHandler(sqlDB, cfg, email.NewSender(cfg), nil, rh)
 
@@ -125,5 +125,43 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 	r.ServeHTTP(rec4, req4)
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("verify 2fa %d: %s", rec4.Code, rec4.Body.String())
+	}
+
+	// Invite staff -> GET preview must NOT consume token; POST accepts, saves username, sets session cookie, and consumes token
+	reqInv := httptest.NewRequest(http.MethodPost, "/v1/panel/staff/invite", bytes.NewBufferString(`{"email":"helper@test.local","role":"Moderator"}`))
+	reqInv.Header.Set("Content-Type", "application/json")
+	recInv := httptest.NewRecorder()
+	r.ServeHTTP(recInv, reqInv)
+	if recInv.Code != http.StatusOK {
+		t.Fatalf("invite staff %d: %s", recInv.Code, recInv.Body.String())
+	}
+	var tok string
+	if err := sqlDB.QueryRow(`SELECT token FROM invitations WHERE email = 'helper@test.local'`).Scan(&tok); err != nil || tok == "" {
+		t.Fatalf("expected stored invite token, got err=%v", err)
+	}
+	for i := 0; i < 2; i++ {
+		reqPrev := httptest.NewRequest(http.MethodGet, "/v1/public/staff/invitations/accept?token="+tok, nil)
+		recPrev := httptest.NewRecorder()
+		r.ServeHTTP(recPrev, reqPrev)
+		if recPrev.Code != http.StatusOK || !strings.Contains(recPrev.Body.String(), `"helper@test.local"`) {
+			t.Fatalf("preview #%d failed %d: %s", i+1, recPrev.Code, recPrev.Body.String())
+		}
+	}
+	reqAcc := httptest.NewRequest(http.MethodPost, "/v1/public/staff/invitations/accept", bytes.NewBufferString(`{"token":"`+tok+`","username":"Schnackee"}`))
+	reqAcc.Header.Set("Content-Type", "application/json")
+	recAcc := httptest.NewRecorder()
+	r.ServeHTTP(recAcc, reqAcc)
+	if recAcc.Code != http.StatusOK || !strings.Contains(recAcc.Body.String(), `"Schnackee"`) {
+		t.Fatalf("accept invite failed %d: %s", recAcc.Code, recAcc.Body.String())
+	}
+	if len(recAcc.Result().Cookies()) == 0 {
+		t.Fatalf("expected session cookie on invitation accept")
+	}
+	reqAgain := httptest.NewRequest(http.MethodPost, "/v1/public/staff/invitations/accept", bytes.NewBufferString(`{"token":"`+tok+`","username":"Schnackee"}`))
+	reqAgain.Header.Set("Content-Type", "application/json")
+	recAgain := httptest.NewRecorder()
+	r.ServeHTTP(recAgain, reqAgain)
+	if recAgain.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on reused invite token, got %d", recAgain.Code)
 	}
 }
