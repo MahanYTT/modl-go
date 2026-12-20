@@ -2005,7 +2005,7 @@ func (h *Handler) mcSyncV3(w http.ResponseWriter, r *http.Request) {
 		httpx.GetClientIP(r), false,
 	)
 	if httpx.IsV3Plugin(r) {
-		httpx.WriteProto(w, r, http.StatusOK, toSyncResponseV3Proto(res, panelURLForServer(srv)))
+		httpx.WriteProto(w, r, http.StatusOK, toSyncResponseV3Proto(res, panelURLForServer(srv, h.cfg)))
 		return
 	}
 	httpx.WriteProto(w, r, http.StatusOK, toSyncResponseProto(res))

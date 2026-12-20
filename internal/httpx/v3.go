@@ -5,6 +5,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"modl-go/internal/config"
+	"modl-go/internal/models"
 )
 
 // ModlServerVersion matches the Modl v3.0.0-rc.1 plugin protocol contract.
@@ -67,6 +70,41 @@ func V3CompatHeadersMiddleware() func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// PanelOrigin resolves the public panel base URL for a server.
+// When CustomDomain is empty or a bare slug without a dot (e.g. "smp" in single-tenant mode),
+// it falls back to cfg.ModlDomain so links in /modl panel, /report, and /modl status are valid URLs.
+func PanelOrigin(srv *models.Server, cfg *config.Config) string {
+	dom := ""
+	if srv != nil {
+		if d := strings.TrimSpace(srv.CustomDomainOverride); d != "" {
+			dom = d
+		} else {
+			dom = strings.TrimSpace(srv.CustomDomain)
+		}
+	}
+	isBareSlug := dom != "" &&
+		!strings.Contains(dom, ".") &&
+		!strings.HasPrefix(dom, "localhost") &&
+		!strings.HasPrefix(dom, "http://") &&
+		!strings.HasPrefix(dom, "https://")
+	if cfg != nil {
+		if md := strings.TrimSpace(cfg.ModlDomain); md != "" && (dom == "" || isBareSlug) {
+			dom = md
+		}
+	}
+	if dom == "" {
+		return "https://localhost"
+	}
+	dom = strings.TrimRight(dom, "/")
+	if strings.HasPrefix(dom, "http://") || strings.HasPrefix(dom, "https://") {
+		return dom
+	}
+	if strings.HasPrefix(dom, "localhost") || strings.HasPrefix(dom, "127.0.0.1") {
+		return "http://" + dom
+	}
+	return "https://" + dom
 }
 
 // MaxBodyBytesMiddleware caps incoming HTTP request bodies (v3 RequestBodyLimitFilter = 16 MiB).

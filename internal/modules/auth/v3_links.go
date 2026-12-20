@@ -58,18 +58,8 @@ func randomHexToken(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func panelOriginFor(srv *models.Server) string {
-	if srv == nil || strings.TrimSpace(srv.CustomDomain) == "" {
-		return "https://localhost"
-	}
-	dom := strings.TrimRight(strings.TrimSpace(srv.CustomDomain), "/")
-	if strings.HasPrefix(dom, "http://") || strings.HasPrefix(dom, "https://") {
-		return dom
-	}
-	if strings.HasPrefix(dom, "localhost") || strings.HasPrefix(dom, "127.0.0.1") {
-		return "http://" + dom
-	}
-	return "https://" + dom
+func (h *Handler) panelOriginFor(srv *models.Server) string {
+	return httpx.PanelOrigin(srv, h.cfg)
 }
 
 func (h *Handler) createMinecraftLinkCode(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +304,7 @@ func (h *Handler) mcLoginLinkV1(w http.ResponseWriter, r *http.Request) {
 	// Clean expired tokens opportunistically
 	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM panel_login_tokens WHERE expires_at < ?`, now-int64((5*time.Minute)/time.Millisecond))
 
-	loginURL := panelOriginFor(srv) + "/auth/link?token=" + url.QueryEscape(token)
+	loginURL := h.panelOriginFor(srv) + "/auth/link?token=" + url.QueryEscape(token)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"url":              loginURL,
 		"expiresInSeconds": loginLinkTTLSeconds,

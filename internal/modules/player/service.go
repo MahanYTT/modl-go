@@ -2500,7 +2500,7 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 	}
 
 	resp := map[string]any{
-		"panelUrl":                panelURLForServer(srv),
+		"panelUrl":                panelURLForServer(srv, svc.cfg),
 		"timestamp":               now.Format(time.RFC3339Nano),
 		"serverInstanceId":        NewShortID() + "-" + NewShortID(),
 		"realtimeEnabled":         rtEnabled,

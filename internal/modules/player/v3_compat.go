@@ -9,6 +9,7 @@ import (
 	"time"
 
 	modlv3 "modl-go/gen/modlv3/v1"
+	"modl-go/internal/config"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
 
@@ -17,21 +18,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func panelURLForServer(srv *models.Server) string {
-	if srv == nil {
-		return "https://localhost"
-	}
-	dom := strings.TrimSpace(srv.CustomDomain)
-	if dom == "" {
-		return "https://localhost"
-	}
-	if strings.HasPrefix(dom, "http://") || strings.HasPrefix(dom, "https://") {
-		return strings.TrimRight(dom, "/")
-	}
-	if strings.HasPrefix(dom, "localhost") || strings.HasPrefix(dom, "127.0.0.1") {
-		return "http://" + dom
-	}
-	return "https://" + dom
+func panelURLForServer(srv *models.Server, cfg *config.Config) string {
+	return httpx.PanelOrigin(srv, cfg)
 }
 
 // Standing DTOs matching Modl v3 PlayerStandingView 1:1.
@@ -457,7 +445,7 @@ func (h *Handler) buildStatusReport(ctx context.Context, srv *models.Server) *mo
 		{Key: "memory", Section: "Runtime", Label: "Heap Alloc", Value: fmt.Sprintf("%.1f MiB", float64(mem.Alloc)/(1024*1024)), Level: modlv3.StatusLevel_STATUS_LEVEL_OK},
 		{Key: "realtime", Section: "Network", Label: "Realtime Plugins", Value: fmt.Sprintf("%d connected", rtConns), Level: modlv3.StatusLevel_STATUS_LEVEL_OK},
 		{Key: "online", Section: "Players", Label: "Online Players", Value: fmt.Sprintf("%d", len(onlinePlayers)), Level: modlv3.StatusLevel_STATUS_LEVEL_OK},
-		{Key: "panel", Section: "Network", Label: "Panel URL", Value: panelURLForServer(srv), Level: modlv3.StatusLevel_STATUS_LEVEL_OK},
+		{Key: "panel", Section: "Network", Label: "Panel URL", Value: panelURLForServer(srv, h.cfg), Level: modlv3.StatusLevel_STATUS_LEVEL_OK},
 	}
 	var sb strings.Builder
 	sb.WriteString("Modl Status (modl-go " + httpx.ModlServerVersion + ")\n")

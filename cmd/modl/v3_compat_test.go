@@ -17,6 +17,7 @@ import (
 	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/config"
 	"modl-go/internal/httpx"
+	"modl-go/internal/models"
 
 	"github.com/gorilla/websocket"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -591,5 +592,11 @@ func TestModlV3ProtocolAndV2Compat(t *testing.T) {
 		Console: true,
 	}, nil); c != 200 {
 		t.Fatalf("PUT staff role failed: %d", c)
+	}
+
+	// 12. PanelOrigin falls back to ModlDomain when CustomDomain is a bare slug (e.g. "smp")
+	gotOrigin := httpx.PanelOrigin(&models.Server{CustomDomain: "smp"}, &config.Config{ModlDomain: "mod.orbitalsmp.net", SingleTenant: true})
+	if gotOrigin != "https://mod.orbitalsmp.net" {
+		t.Fatalf("expected https://mod.orbitalsmp.net for bare slug CustomDomain, got %q", gotOrigin)
 	}
 }

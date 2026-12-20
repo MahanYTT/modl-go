@@ -25,6 +25,7 @@ import (
 type Handler struct {
 	store   *Store
 	service *Service
+	cfg     *config.Config
 	roles   models.PermissionChecker
 	hub     *realtime.Hub
 }
@@ -42,6 +43,7 @@ func NewHandler(
 	return &Handler{
 		store:   store,
 		service: svc,
+		cfg:     cfg,
 		roles:   roles,
 		hub:     hub,
 	}
@@ -1039,19 +1041,11 @@ func (h *Handler) getTicketsByIdsV1(w http.ResponseWriter, r *http.Request) {
 
 // --- Minecraft Tickets V3 (Protobuf) ---
 
-func publicTicketURL(srv *models.Server, ticketID string) *string {
-	if srv == nil || strings.TrimSpace(srv.CustomDomain) == "" || strings.TrimSpace(ticketID) == "" {
+func (h *Handler) publicTicketURL(srv *models.Server, ticketID string) *string {
+	if srv == nil || strings.TrimSpace(ticketID) == "" {
 		return nil
 	}
-	dom := strings.TrimRight(strings.TrimSpace(srv.CustomDomain), "/")
-	if !strings.HasPrefix(dom, "http://") && !strings.HasPrefix(dom, "https://") {
-		if strings.HasPrefix(dom, "localhost") || strings.HasPrefix(dom, "127.0.0.1") {
-			dom = "http://" + dom
-		} else {
-			dom = "https://" + dom
-		}
-	}
-	u := dom + "/ticket/" + url.PathEscape(ticketID)
+	u := httpx.PanelOrigin(srv, h.cfg) + "/ticket/" + url.PathEscape(ticketID)
 	return &u
 }
 
@@ -1090,7 +1084,7 @@ func (h *Handler) createMinecraftTicketV3(w http.ResponseWriter, r *http.Request
 		Success:   true,
 		TicketId:  t.ID,
 		Message:   "Ticket created successfully",
-		PublicUrl: publicTicketURL(srv, t.ID),
+		PublicUrl: h.publicTicketURL(srv, t.ID),
 	})
 }
 
@@ -1111,7 +1105,7 @@ func (h *Handler) createUnfinishedMinecraftTicketV3(w http.ResponseWriter, r *ht
 		Success:   true,
 		TicketId:  t.ID,
 		Message:   "Ticket draft created - complete the form on the panel",
-		PublicUrl: publicTicketURL(srv, t.ID),
+		PublicUrl: h.publicTicketURL(srv, t.ID),
 	})
 }
 
@@ -1233,7 +1227,7 @@ func (h *Handler) claimMinecraftTicketV3(w http.ResponseWriter, r *http.Request)
 		Message:   "Ticket successfully linked to your account",
 		TicketId:  t.ID,
 		Subject:   t.Subject,
-		PublicUrl: publicTicketURL(srv, t.ID),
+		PublicUrl: h.publicTicketURL(srv, t.ID),
 	})
 }
 
