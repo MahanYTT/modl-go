@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"modl-go/internal/catalog"
 	"net"
 	"net/url"
 	"regexp"
@@ -15,12 +16,13 @@ import (
 )
 
 const (
-	LinkedBanTypeOrdinal = 4
-	SystemIssuer         = "System"
-	MaxReasonLength      = 1000
-	MaxNoteLength        = 4000
-	MaxChatBatchEntries  = 500
-	MaxSearchQueryLen    = 200
+	LinkedBanTypeOrdinal    = 4
+	SystemIssuer            = "System"
+	MaxReasonLength         = 1000
+	MaxNoteLength           = 4000
+	MaxChatBatchEntries     = 500
+	MaxSearchQueryLen       = 200
+	MaxPunishmentDurationMs = int64(31557600000000) // 1000 years (v3 proto upper bound)
 )
 
 var (
@@ -97,7 +99,7 @@ const (
 
 func IsPardonModType(t string) bool {
 	switch strings.ToUpper(strings.TrimSpace(t)) {
-	case ModManualPardon, ModSystemPardon, ModAppealPardon, "PARDON":
+	case ModManualPardon, ModSystemPardon, ModAppealPardon, "PARDON", "ROLLBACK":
 		return true
 	default:
 		return false
@@ -272,6 +274,7 @@ type NoteEntry struct {
 	DateMs     int64  `json:"date"`
 	IssuerName string `json:"issuerName,omitempty"`
 	IssuerID   string `json:"issuerId,omitempty"`
+	Kind       string `json:"kind,omitempty"`
 }
 
 type PunishmentModification struct {
@@ -790,51 +793,12 @@ func DefaultThresholdSettings() OffenderThresholdSettings {
 }
 
 func DefaultPunishmentTypes() []PunishmentType {
-	hrs := func(v int64) *DurationDetail { return &DurationDetail{Value: v, Unit: "HOURS", Type: "TEMPORARY"} }
-	days := func(v int64) *DurationDetail { return &DurationDetail{Value: v, Unit: "DAYS", Type: "TEMPORARY"} }
-	perm := func() *DurationDetail { return &DurationDetail{Value: 0, Unit: "PERMANENT", Type: "PERMANENT"} }
-	return []PunishmentType{
-		{
-			ID: 0, Ordinal: 0, Name: "Kick", Category: "GAMEPLAY", Customizable: false,
-			StaffDescription:  "Kick a player from the server",
-			PlayerDescription: "You were kicked from the server",
-		},
-		{
-			ID: 1, Ordinal: 1, Name: "Warn", Category: "SOCIAL", Customizable: true,
-			StaffDescription:  "Issue an official warning",
-			PlayerDescription: "You received a warning",
-			Points:            &PunishmentPoints{Low: 1, Regular: 2, Severe: 5},
-		},
-		{
-			ID: 2, Ordinal: 2, Name: "Mute", Category: "SOCIAL", Customizable: true, Appealable: true, CanBeAltBlocking: true,
-			StaffDescription:  "Mute a player in chat",
-			PlayerDescription: "You are muted in chat",
-			Points:            &PunishmentPoints{Low: 2, Regular: 5, Severe: 10},
-			Durations: &PunishmentDurations{
-				Low:     &OffenseLevelDurations{First: hrs(1), Medium: hrs(6), Habitual: days(1)},
-				Regular: &OffenseLevelDurations{First: days(1), Medium: days(3), Habitual: days(7)},
-				Severe:  &OffenseLevelDurations{First: days(7), Medium: days(30), Habitual: perm()},
-			},
-		},
-		{
-			ID: 3, Ordinal: 3, Name: "Ban", Category: "GAMEPLAY", Customizable: true, Appealable: true, CanBeAltBlocking: true, CanBeStatWiping: true,
-			StaffDescription:  "Ban a player from the server",
-			PlayerDescription: "You are banned from the server",
-			Points:            &PunishmentPoints{Low: 5, Regular: 10, Severe: 20},
-			Durations: &PunishmentDurations{
-				Low:     &OffenseLevelDurations{First: days(1), Medium: days(3), Habitual: days(7)},
-				Regular: &OffenseLevelDurations{First: days(7), Medium: days(30), Habitual: days(90)},
-				Severe:  &OffenseLevelDurations{First: days(30), Medium: perm(), Habitual: perm()},
-			},
-		},
-		{
-			ID: 4, Ordinal: 4, Name: "Blacklist", Category: "GAMEPLAY", Customizable: false, CanBeAltBlocking: true, CanBeStatWiping: true,
-			StaffDescription:  "Permanently blacklist a player and alts",
-			PlayerDescription: "You are blacklisted from the server",
-			SingleSeverityPunishment: true,
-			SingleSeverityDurations:  &OffenseLevelDurations{First: perm(), Medium: perm(), Habitual: perm()},
-		},
+	defs := catalog.Defaults()
+	out := make([]PunishmentType, 0, len(defs))
+	for _, pt := range defs {
+		out = append(out, protoToPunishmentType(pt))
 	}
+	return out
 }
 
 func intPtr(v int) *int { return &v }
@@ -860,6 +824,7 @@ type SimplePunishmentView struct {
 	IssuerName        string                    `json:"issuerName"`
 	IssuedAt          int64                     `json:"issuedAt"`
 	PlayerDescription *string                   `json:"playerDescription"`
+	Silent            bool                      `json:"silent,omitempty"`
 	Modifications     []SimplePunishmentModView `json:"modifications"`
 }
 
@@ -925,6 +890,9 @@ type SeverityPreview struct {
 }
 
 type PunishmentPreview struct {
+	PriorOffenses                int              `json:"-"`
+	OffenseLevel                 string           `json:"-"`
+	Queued                       int              `json:"-"`
 	Status                       int              `json:"status"`
 	Success                      bool             `json:"success"`
 	Message                      string           `json:"message,omitempty"`
@@ -946,6 +914,9 @@ type PunishmentPreview struct {
 }
 
 type LinkedAccountView struct {
+	SharedIPs        int    `json:"-"`
+	DirectIPs        int    `json:"-"`
+	Risk             string `json:"-"`
 	MinecraftUUID    string `json:"minecraftUuid"`
 	Username         string `json:"username"`
 	ActiveBans       int    `json:"activeBans"`
@@ -992,17 +963,17 @@ type SyncPunishmentEntry struct {
 }
 
 type SyncDataView struct {
-	PendingPunishments         []SyncPunishmentEntry `json:"pendingPunishments"`
-	RecentlyStartedPunishments []SyncPunishmentEntry `json:"recentlyStartedPunishments"`
+	PendingPunishments          []SyncPunishmentEntry `json:"pendingPunishments"`
+	RecentlyStartedPunishments  []SyncPunishmentEntry `json:"recentlyStartedPunishments"`
 	RecentlyModifiedPunishments []SyncPunishmentEntry `json:"recentlyModifiedPunishments"`
-	PlayerNotifications        []map[string]any      `json:"playerNotifications"`
-	StaffNotifications         []map[string]any      `json:"staffNotifications"`
-	ActiveStaffMembers         []map[string]any      `json:"activeStaffMembers"`
-	PendingStatWipes           []map[string]any      `json:"pendingStatWipes"`
-	StaffPermissionsUpdatedAt  *int64                `json:"staffPermissionsUpdatedAt"`
-	PunishmentTypesUpdatedAt   *int64                `json:"punishmentTypesUpdatedAt"`
-	Staff2faVerifications      []map[string]any      `json:"staff2faVerifications"`
-	MigrationTask              map[string]any        `json:"migrationTask"`
+	PlayerNotifications         []map[string]any      `json:"playerNotifications"`
+	StaffNotifications          []map[string]any      `json:"staffNotifications"`
+	ActiveStaffMembers          []map[string]any      `json:"activeStaffMembers"`
+	PendingStatWipes            []map[string]any      `json:"pendingStatWipes"`
+	StaffPermissionsUpdatedAt   *int64                `json:"staffPermissionsUpdatedAt"`
+	PunishmentTypesUpdatedAt    *int64                `json:"punishmentTypesUpdatedAt"`
+	Staff2faVerifications       []map[string]any      `json:"staff2faVerifications"`
+	MigrationTask               map[string]any        `json:"migrationTask"`
 }
 
 type SyncResult struct {
@@ -1060,6 +1031,9 @@ type CreateEvidenceInput struct {
 }
 
 type CreatePunishmentInput struct {
+	Cascade           []string
+	VerdictAt         int64
+	KeepTicketOpen    bool
 	IssuerName        string
 	IssuerID          string
 	TypeOrdinal       int

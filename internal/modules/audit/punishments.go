@@ -55,16 +55,16 @@ func loadPunishmentTypes(ctx context.Context, db *sql.DB, serverID string) (map[
 		return byOrdinal, byName
 	}
 
-	type rawType struct {
+	type rawPT struct {
 		ID       *int   `json:"id"`
 		Ordinal  *int   `json:"ordinal"`
 		Name     string `json:"name"`
 		Category string `json:"category"`
 	}
-	var parsed []rawType
+	var parsed []rawPT
 	var wrapped struct {
-		PunishmentTypes []rawType `json:"punishmentTypes"`
-		Types           []rawType `json:"types"`
+		PunishmentTypes []rawPT `json:"punishmentTypes"`
+		Types           []rawPT `json:"types"`
 	}
 	if json.Unmarshal([]byte(dataJSON), &wrapped) == nil && len(wrapped.PunishmentTypes) > 0 {
 		parsed = wrapped.PunishmentTypes
@@ -162,6 +162,9 @@ func parsePunishmentRow(
 	if v, ok := dataMap["typeOrdinal"].(float64); ok {
 		n := int(v)
 		dataOrd = &n
+	} else if v, ok := dataMap["_typeOrdinal"].(float64); ok {
+		n := int(v)
+		dataOrd = &n
 	}
 	ord := -1
 	if dataOrd != nil {
@@ -182,6 +185,9 @@ func parsePunishmentRow(
 
 	var startedPtr *int64
 	if s, ok := dataMap["started"].(float64); ok && s > 0 {
+		v := int64(s)
+		startedPtr = &v
+	} else if s, ok := dataMap["_started"].(float64); ok && s > 0 {
 		v := int64(s)
 		startedPtr = &v
 	}
@@ -205,10 +211,18 @@ func parsePunishmentRow(
 		if b, err := json.Marshal(rawMods); err == nil {
 			_ = json.Unmarshal(b, &mods)
 		}
+	} else if rawMods, ok := dataMap["_modifications"]; ok {
+		if b, err := json.Marshal(rawMods); err == nil {
+			_ = json.Unmarshal(b, &mods)
+		}
 	}
 
 	var attached []string
 	if rawTickets, ok := dataMap["attachedTicketIds"]; ok {
+		if b, err := json.Marshal(rawTickets); err == nil {
+			_ = json.Unmarshal(b, &attached)
+		}
+	} else if rawTickets, ok := dataMap["_attachedTicketIds"]; ok {
 		if b, err := json.Marshal(rawTickets); err == nil {
 			_ = json.Unmarshal(b, &attached)
 		}
@@ -226,7 +240,7 @@ func parsePunishmentRow(
 	if !isPardoned {
 		for _, m := range mods {
 			switch strings.ToUpper(m.Type) {
-			case "MANUAL_PARDON", "APPEAL_ACCEPT", "SYSTEM_PARDON":
+			case "MANUAL_PARDON", "APPEAL_ACCEPT", "APPEAL_PARDON", "SYSTEM_PARDON", "PARDON":
 				isPardoned = true
 			}
 		}

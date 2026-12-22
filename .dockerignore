@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+data/
+storage/
+upstream/
+web/node_modules/
+web/.vite/
+*.db
+*.db-shm
+*.db-wal
+*.exe
+modl
+modl-backend

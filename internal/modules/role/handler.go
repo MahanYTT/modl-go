@@ -11,12 +11,13 @@ import (
 	"time"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
+	"modl-go/internal/catalog"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
 	"modl-go/internal/realtime"
 
 	"github.com/go-chi/chi/v5"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -50,6 +51,10 @@ var basePermissions = []models.Permission{
 	{ID: "punishment.modify.note", Name: "Add Notes", Description: "Add staff notes to punishments", Category: "punishment", Parent: "punishment.modify"},
 	{ID: "punishment.modify.evidence", Name: "Manage Evidence", Description: "Add and view evidence on punishments", Category: "punishment", Parent: "punishment.modify"},
 	{ID: "punishment.modify.options", Name: "Toggle Options", Description: "Toggle alt-blocking and stat-wipe options", Category: "punishment", Parent: "punishment.modify"},
+	{ID: "punishment.modify.tickets", Name: "Manage Punishment Tickets", Description: "Attach and detach tickets on punishments", Category: "punishment", Parent: "punishment.modify"},
+	{ID: "player.note", Name: "Add Player Notes", Description: "Add internal staff notes to player profiles", Category: "punishment"},
+	{ID: "player.warn", Name: "Warn Players", Description: "Issue visible warnings to players", Category: "punishment"},
+	{ID: "replay.share", Name: "Share Replays", Description: "Create and revoke public replay share links", Category: "staff"},
 	{ID: "staff.chat.toggle", Name: "Toggle Chat", Description: "Toggle server chat on/off", Category: "staff"},
 	{ID: "staff.chat.clear", Name: "Clear Chat", Description: "Clear server chat", Category: "staff"},
 	{ID: "staff.chat.slow", Name: "Slow Chat", Description: "Set slow mode on server chat", Category: "staff"},
@@ -124,6 +129,7 @@ func (h *Handler) RegisterMinecraftV3Routes(r chi.Router) {
 		r.Get("/", h.getAllMinecraftRolesV3)
 		r.Get("/{id}", h.getMinecraftRoleV3)
 		r.Patch("/{id}/permissions", h.updateRolePermissionsV3)
+		r.Put("/{id}/permissions", h.updateRolePermissionsV3Put)
 	})
 }
 
@@ -192,8 +198,11 @@ func (h *Handler) HasAnyWithPrefix(ctx context.Context, srv *models.Server, role
 	if err != nil || rl == nil {
 		return false
 	}
+	if rl.ID == SuperAdminRoleID {
+		return true
+	}
 	for _, p := range rl.Permissions {
-		if strings.HasPrefix(p, prefix) {
+		if strings.HasPrefix(p, prefix) || (prefix == "punishment.apply." && p == "punishment.apply") {
 			return true
 		}
 	}
@@ -242,7 +251,9 @@ func roleGrants(rl *models.StaffRole, perm string) bool {
 }
 
 var catalogParentPerms = func() map[string]bool {
-	m := make(map[string]bool)
+	m := map[string]bool{
+		"punishment.apply": true,
+	}
 	for _, p := range basePermissions {
 		if p.Parent != "" {
 			m[p.Parent] = true
@@ -265,7 +276,7 @@ func isSuperAdminOnlyPerm(id string) bool {
 }
 
 func (h *Handler) allPermissionIDs(ctx context.Context, serverID string) []string {
-	out := make([]string, 0, len(basePermissions)+8)
+	out := make([]string, 0, len(basePermissions)+20)
 	for _, p := range basePermissions {
 		out = append(out, p.ID)
 	}
@@ -276,32 +287,52 @@ func (h *Handler) allPermissionIDs(ctx context.Context, serverID string) []strin
 }
 
 func (h *Handler) punishmentPermissions(ctx context.Context, serverID string) []models.Permission {
+	names := make([]string, 0, 18)
 	var dataJSON string
-	err := h.db.QueryRowContext(ctx, `SELECT data_json FROM settings WHERE server_id = ? AND type = 'punishmentTypes' LIMIT 1`, serverID).Scan(&dataJSON)
-	var names []string
+	err := h.db.QueryRowContext(ctx,
+		`SELECT data_json FROM settings WHERE server_id = ? AND type IN ('punishmentTypes', 'punishment_types') ORDER BY updated_at DESC LIMIT 1`,
+		serverID,
+	).Scan(&dataJSON)
 	if err == nil && strings.TrimSpace(dataJSON) != "" {
-		var wrap modlv1.PanelPunishmentTypesResponse
-		if (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(dataJSON), &wrap) == nil && len(wrap.PunishmentTypes) > 0 {
-			for _, pt := range wrap.PunishmentTypes {
-				if strings.TrimSpace(pt.Name) != "" {
-					names = append(names, pt.Name)
+		var raw struct {
+			PunishmentTypes []struct {
+				Name string `json:"name"`
+			} `json:"punishmentTypes"`
+			Types []struct {
+				Name string `json:"name"`
+			} `json:"types"`
+		}
+		if json.Unmarshal([]byte(dataJSON), &raw) == nil {
+			for _, t := range raw.PunishmentTypes {
+				if strings.TrimSpace(t.Name) != "" {
+					names = append(names, strings.TrimSpace(t.Name))
 				}
 			}
-		} else {
+			if len(names) == 0 {
+				for _, t := range raw.Types {
+					if strings.TrimSpace(t.Name) != "" {
+						names = append(names, strings.TrimSpace(t.Name))
+					}
+				}
+			}
+		}
+		if len(names) == 0 {
 			var arr []struct {
 				Name string `json:"name"`
 			}
-			if json.Unmarshal([]byte(dataJSON), &arr) == nil && len(arr) > 0 {
-				for _, pt := range arr {
-					if strings.TrimSpace(pt.Name) != "" {
-						names = append(names, pt.Name)
+			if json.Unmarshal([]byte(dataJSON), &arr) == nil {
+				for _, t := range arr {
+					if strings.TrimSpace(t.Name) != "" {
+						names = append(names, strings.TrimSpace(t.Name))
 					}
 				}
 			}
 		}
 	}
 	if len(names) == 0 {
-		names = defaultPunishmentTypeNames
+		for _, pt := range catalog.Defaults() {
+			names = append(names, pt.Name)
+		}
 	}
 	seen := make(map[string]bool, len(names))
 	out := make([]models.Permission, 0, len(names))
@@ -333,33 +364,22 @@ func (h *Handler) EnsureDefaultRoles(ctx context.Context, serverID string) ([]mo
 			ServerID:    serverID,
 			Name:        "Administrator",
 			Description: "Full access to moderation, tickets, and settings",
-			Permissions: []string{
-				"admin.settings.view", "admin.settings.modify", "admin.staff.manage", "admin.audit.view",
-				"punishment.view", "punishment.modify",
-				"punishment.apply.kick", "punishment.apply.warn", "punishment.apply.mute", "punishment.apply.ban", "punishment.apply.blacklist",
-				"ticket.view.all", "ticket.reply.all", "ticket.close.all", "ticket.manage", "appeal.modify",
-				"staff.modactions", "staff.chatlogs", "staff.commandlogs",
-			},
-			IsDefault: true,
-			Order:     0,
-			CreatedAt: now,
-			UpdatedAt: now,
+			Permissions: []string{"admin.settings.view", "admin.settings.modify", "admin.staff.manage", "admin.audit.view", "punishment.view", "punishment.modify", "punishment.apply", "ticket.view.all", "ticket.reply.all", "ticket.close.all", "ticket.manage", "appeal.modify", "staff.modactions", "staff.chatlogs", "staff.commandlogs"},
+			IsDefault:   true,
+			Order:       0,
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
 		{
 			ID:          httpx.NewID(),
 			ServerID:    serverID,
 			Name:        "Moderator",
 			Description: "Handle player punishments, reports, and tickets",
-			Permissions: []string{
-				"punishment.view", "punishment.modify",
-				"punishment.apply.kick", "punishment.apply.warn", "punishment.apply.mute", "punishment.apply.ban",
-				"ticket.view.all", "ticket.reply.all", "ticket.close.all", "appeal.modify",
-				"staff.modactions", "staff.chatlogs", "staff.commandlogs",
-			},
-			IsDefault: true,
-			Order:     1,
-			CreatedAt: now,
-			UpdatedAt: now,
+			Permissions: []string{"punishment.view", "punishment.modify", "punishment.apply", "ticket.view.all", "ticket.reply.all", "ticket.close.all", "appeal.modify", "staff.modactions", "staff.chatlogs", "staff.commandlogs"},
+			IsDefault:   true,
+			Order:       1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
 		{
 			ID:          httpx.NewID(),
@@ -443,7 +463,8 @@ func (h *Handler) upsertRole(ctx context.Context, r *models.StaffRole) error {
 }
 
 func (h *Handler) filterValidGrantable(ctx context.Context, srv *models.Server, callerEmail string, requested []string, enforceCallerBounds bool) ([]string, error) {
-	valid := make(map[string]bool, len(basePermissions)+8)
+	valid := make(map[string]bool, len(basePermissions)+20)
+	valid["punishment.apply"] = true
 	for _, p := range basePermissions {
 		if !p.SuperAdminOnly {
 			valid[p.ID] = true
@@ -635,18 +656,17 @@ func (h *Handler) deleteRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusForbidden, "Cannot delete a role equal to or higher than your own")
 		return
 	}
-	var assigned int
-	if err := h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM staff WHERE server_id = ? AND role_id = ?`, srv.ID, id).Scan(&assigned); err == nil && assigned > 0 {
-		httpx.WriteError(w, r, http.StatusConflict, "Cannot delete role while staff members are assigned to it")
-		return
-	}
-	res, err := h.db.ExecContext(r.Context(), `DELETE FROM staff_roles WHERE server_id = ? AND id = ?`, srv.ID, id)
+	res, err := h.db.ExecContext(r.Context(), `DELETE FROM staff_roles WHERE server_id = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM staff WHERE server_id=? AND role_id=?)`, srv.ID, id, srv.ID, id)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to delete role")
 		return
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
+		if existing, _ := h.findRoleByID(r.Context(), srv.ID, id); existing != nil {
+			httpx.WriteError(w, r, 409, "Reassign members before deleting this role")
+			return
+		}
 		httpx.WriteError(w, r, http.StatusNotFound, "Role not found")
 		return
 	}
@@ -771,6 +791,48 @@ func (h *Handler) updateRolePermissionsV1(w http.ResponseWriter, r *http.Request
 func (h *Handler) getAllMinecraftRolesV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	roles, _ := h.EnsureDefaultRoles(r.Context(), srv.ID)
+	if httpx.IsV3Plugin(r) {
+		pbRoles := make([]*modlv3.MinecraftRole, 0, len(roles))
+		for _, rl := range roles {
+			pbRoles = append(pbRoles, &modlv3.MinecraftRole{
+				Id:          rl.ID,
+				Name:        rl.Name,
+				Description: rl.Description,
+				Permissions: rl.Permissions,
+				IsDefault:   rl.IsDefault,
+				Order:       int32(rl.Order),
+				CreatedAt:   timestamppb.New(time.UnixMilli(rl.CreatedAt)),
+				UpdatedAt:   timestamppb.New(time.UnixMilli(rl.UpdatedAt)),
+			})
+		}
+		catalog := make([]*modlv3.MinecraftPermission, 0, len(basePermissions)+20)
+		for _, p := range basePermissions {
+			item := &modlv3.MinecraftPermission{
+				Id:             p.ID,
+				Name:           p.Name,
+				Category:       p.Category,
+				SuperAdminOnly: p.SuperAdminOnly,
+			}
+			if p.Parent != "" {
+				par := p.Parent
+				item.ParentId = &par
+			}
+			catalog = append(catalog, item)
+		}
+		for _, p := range h.punishmentPermissions(r.Context(), srv.ID) {
+			catalog = append(catalog, &modlv3.MinecraftPermission{
+				Id:       p.ID,
+				Name:     p.Name,
+				Category: p.Category,
+			})
+		}
+		httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftRoleListResponse{
+			Status:            200,
+			Roles:             pbRoles,
+			PermissionCatalog: catalog,
+		})
+		return
+	}
 	pb := make([]*modlv1.MinecraftRole, 0, len(roles))
 	for _, rl := range roles {
 		pb = append(pb, toProtoMinecraftRole(&rl))
@@ -827,12 +889,81 @@ func (h *Handler) updateRolePermissionsV3(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (h *Handler) updateRolePermissionsV3Put(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	id := chi.URLParam(r, "id")
+	var req modlv3.UpdateRolePermissionsRequest
+	if err := httpx.ReadProto(r, &req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	rl, err := h.findRoleByID(r.Context(), srv.ID, id)
+	if err != nil || rl == nil {
+		httpx.WriteProto(w, r, http.StatusNotFound, &modlv3.MinecraftRoleMutationResponse{Status: 404, Success: false, Message: "Role not found"})
+		return
+	}
+	actingEmail, hasActing := h.resolveActingStaffEmail(r.Context(), srv, r)
+	if hasActing {
+		if actingEmail == "" || !h.canManageRoleOrder(r.Context(), srv, actingEmail, rl.Order) {
+			httpx.WriteProto(w, r, http.StatusForbidden, &modlv3.MinecraftRoleMutationResponse{Status: 403, Success: false, Message: "Insufficient permissions"})
+			return
+		}
+	}
+	permSet := make(map[string]bool, len(rl.Permissions)+len(req.Grant))
+	ordered := make([]string, 0, len(rl.Permissions)+len(req.Grant))
+	for _, p := range rl.Permissions {
+		p = strings.TrimSpace(p)
+		if p != "" && !permSet[p] {
+			permSet[p] = true
+			ordered = append(ordered, p)
+		}
+	}
+	for _, g := range req.Grant {
+		g = strings.TrimSpace(g)
+		if g == "" || isSuperAdminOnlyPerm(g) || permSet[g] {
+			continue
+		}
+		permSet[g] = true
+		ordered = append(ordered, g)
+	}
+	revokeSet := make(map[string]bool, len(req.Revoke))
+	for _, rv := range req.Revoke {
+		rv = strings.TrimSpace(rv)
+		if rv != "" {
+			revokeSet[rv] = true
+		}
+	}
+	nextPerms := make([]string, 0, len(ordered))
+	for _, p := range ordered {
+		if !revokeSet[p] {
+			nextPerms = append(nextPerms, p)
+		}
+	}
+	filtered, err := h.filterValidGrantable(r.Context(), srv, actingEmail, nextPerms, hasActing)
+	if err != nil {
+		httpx.WriteProto(w, r, http.StatusForbidden, &modlv3.MinecraftRoleMutationResponse{Status: 403, Success: false, Message: err.Error()})
+		return
+	}
+	rl.Permissions = filtered
+	rl.UpdatedAt = httpx.NowMs()
+	if err := h.upsertRole(r.Context(), rl); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update role permissions")
+		return
+	}
+	h.invalidateRoles(r.Context(), srv.ID, rl.ID)
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftRoleMutationResponse{
+		Status:  200,
+		Success: true,
+		Message: "Role permissions updated",
+	})
+}
+
 func (h *Handler) invalidateRoles(ctx context.Context, serverID, roleID string) {
 	now := httpx.NowMs()
-	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET staff_permissions_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, serverID)
+	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET staff_permissions_updated_at=MAX(COALESCE(staff_permissions_updated_at,0)+1,?), updated_at=? WHERE id=?`, now, now, serverID)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_ROLES, roleID)
-		h.hub.PushPermissionsInvalidated(serverID, "", "")
+		h.hub.PublishPermissionInvalidated(serverID, "", "")
 	}
 }
 

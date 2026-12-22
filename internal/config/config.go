@@ -44,10 +44,11 @@ type Config struct {
 	GeminiAPIKey  string
 	GeminiModelID string
 
-	BootstrapServerName string
-	BootstrapDomain     string
-	BootstrapAdminEmail string
-	BootstrapAPIKey     string
+	BootstrapServerName    string
+	BootstrapDomain        string
+	BootstrapAdminEmail    string
+	BootstrapAdminPassword string
+	BootstrapAPIKey        string
 
 	RealtimeEnabled bool
 }
@@ -104,20 +105,21 @@ func Load() *Config {
 		SessionDurationSec:          getInt64("MODL_AUTH_SESSION_DURATION_SECONDS", 14*24*60*60),
 		CORSAppDomains:              splitCSV(getEnv("MODL_CORS_APP_DOMAINS", modlDomain)),
 		CORSSystemOrigins:           splitCSV(getEnv("MODL_CORS_SYSTEM_ORIGINS", defaultSystemOrigins)),
-		SMTPHost:            getEnv("SMTP_HOST", ""),
-		SMTPPort:            getInt("SMTP_PORT", 587),
-		SMTPUsername:        getEnv("SMTP_USERNAME", ""),
-		SMTPPassword:        getEnv("SMTP_PASSWORD", ""),
-		SMTPAuth:            getBool("SMTP_AUTH", true),
-		SMTPTLS:             getBool("SMTP_TLS", true),
-		EmailDomain:         getEnv("MODL_EMAIL_DOMAIN", modlDomain),
-		GeminiAPIKey:        getEnv("GEMINI_API_KEY", ""),
-		GeminiModelID:       getEnv("MODL_GEMINI_MODEL_ID", "gemini-2.5-flash-lite"),
-		BootstrapServerName: getEnv("MODL_BOOTSTRAP_SERVER_NAME", ""),
-		BootstrapDomain:     getEnv("MODL_BOOTSTRAP_DOMAIN", ""),
-		BootstrapAdminEmail: getEnv("MODL_BOOTSTRAP_ADMIN_EMAIL", ""),
-		BootstrapAPIKey:     getEnv("MODL_BOOTSTRAP_API_KEY", ""),
-		RealtimeEnabled:     getBool("MODL_REALTIME_WS_ENABLED", true),
+		SMTPHost:                    getEnv("SMTP_HOST", ""),
+		SMTPPort:                    getInt("SMTP_PORT", 587),
+		SMTPUsername:                getEnv("SMTP_USERNAME", ""),
+		SMTPPassword:                getEnv("SMTP_PASSWORD", ""),
+		SMTPAuth:                    getBool("SMTP_AUTH", true),
+		SMTPTLS:                     getBool("SMTP_TLS", true),
+		EmailDomain:                 getEnv("MODL_EMAIL_DOMAIN", modlDomain),
+		GeminiAPIKey:                getEnv("GEMINI_API_KEY", ""),
+		GeminiModelID:               getEnv("MODL_GEMINI_MODEL_ID", "gemini-2.5-flash-lite"),
+		BootstrapServerName:         getEnv("MODL_BOOTSTRAP_SERVER_NAME", ""),
+		BootstrapDomain:             getEnv("MODL_BOOTSTRAP_DOMAIN", ""),
+		BootstrapAdminEmail:         getEnv("MODL_BOOTSTRAP_ADMIN_EMAIL", ""),
+		BootstrapAdminPassword:      getEnv("MODL_BOOTSTRAP_ADMIN_PASSWORD", ""),
+		BootstrapAPIKey:             getEnv("MODL_BOOTSTRAP_API_KEY", ""),
+		RealtimeEnabled:             getBool("MODL_REALTIME_WS_ENABLED", true),
 	}
 }
 

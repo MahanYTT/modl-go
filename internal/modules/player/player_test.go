@@ -162,9 +162,9 @@ func TestPanelPlayerAndPunishmentLifecycle(t *testing.T) {
 	database := setupTestDB(t)
 	perms := testPerms{
 		perms: map[string]bool{
-			"punishment.view":      true,
-			"punishment.modify":    true,
-			"punishment.apply.ban": true,
+			"punishment.view":             true,
+			"punishment.modify":           true,
+			"punishment.apply.game-abuse": true,
 		},
 	}
 	h := NewHandler(database, &config.Config{}, nil, perms)
@@ -212,8 +212,8 @@ func TestPanelPlayerAndPunishmentLifecycle(t *testing.T) {
 		t.Fatalf("add ip got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Preview punishment (Ban = ordinal 3)
-	rec = doJSONReq(t, r, http.MethodGet, "/v1/panel/players/"+pUUID+"/punishments/preview?typeOrdinal=3", nil)
+	// Preview punishment (Game Abuse = ordinal 13)
+	rec = doJSONReq(t, r, http.MethodGet, "/v1/panel/players/"+pUUID+"/punishments/preview?typeOrdinal=13", nil)
 	if rec.Code != 200 {
 		t.Fatalf("preview got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -222,11 +222,11 @@ func TestPanelPlayerAndPunishmentLifecycle(t *testing.T) {
 		t.Fatalf("unexpected preview: %+v err=%v", &prev, err)
 	}
 
-	// Permission check: Mute (ordinal 2) not granted -> 403
+	// Permission check: Manual Mute (ordinal 1) not granted -> 403
 	sev := "regular"
 	reason := "Griefing"
 	rec = doProtoJSONReq(t, r, http.MethodPost, "/v1/panel/players/"+pUUID+"/punishments", &modlv1.PanelCreatePunishmentRequest{
-		TypeOrdinal: 2,
+		TypeOrdinal: 1,
 		Severity:    &sev,
 		Reason:      &reason,
 		IssuerName:  &in,
@@ -235,9 +235,9 @@ func TestPanelPlayerAndPunishmentLifecycle(t *testing.T) {
 		t.Fatalf("expected 403 for unpermitted mute, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Create Ban (ordinal 3) -> 200
+	// Create Game Abuse ban (ordinal 13) -> 200
 	rec = doProtoJSONReq(t, r, http.MethodPost, "/v1/panel/players/"+pUUID+"/punishments", &modlv1.PanelCreatePunishmentRequest{
-		TypeOrdinal: 3,
+		TypeOrdinal: 13,
 		Severity:    &sev,
 		Reason:      &reason,
 		IssuerName:  &in,
@@ -249,7 +249,7 @@ func TestPanelPlayerAndPunishmentLifecycle(t *testing.T) {
 	// Create second Ban -> should be queued as unstarted
 	reason2 := "Second offense"
 	rec = doProtoJSONReq(t, r, http.MethodPost, "/v1/panel/players/"+pUUID+"/punishments", &modlv1.PanelCreatePunishmentRequest{
-		TypeOrdinal: 3,
+		TypeOrdinal: 13,
 		Severity:    &sev,
 		Reason:      &reason2,
 		IssuerName:  &in,
@@ -402,7 +402,7 @@ func TestAltBlockingLinkedAccountsCascade(t *testing.T) {
 	rec = doJSONReq(t, r, http.MethodPost, "/v1/minecraft/punishments/dynamic", map[string]any{
 		"targetUuid":  u1,
 		"issuerName":  "Admin",
-		"typeOrdinal": 3,
+		"typeOrdinal": 14,
 		"severity":    "regular",
 		"reason":      "Cheating",
 		"data":        map[string]any{"altBlocking": true},
@@ -523,7 +523,7 @@ func TestMinecraftV2V3StartupSyncLogsAndUploadToken(t *testing.T) {
 	st, _ := mapToStruct(map[string]any{"wipeAfterExpiry": true}), error(nil)
 	rec = doProtoBinReq(t, r, http.MethodPost, "/v3/minecraft/punishments/dynamic", &modlv1.CreatePunishmentRequest{
 		TargetUuid:  pUUID,
-		TypeOrdinal: 3,
+		TypeOrdinal: 13,
 		Severity:    &sev,
 		Reason:      &reason,
 		Data:        st,
@@ -681,10 +681,10 @@ func ptrBool(v bool) *bool    { return &v }
 
 func TestPermissionsAndRemainingEndpoints(t *testing.T) {
 	database := setupTestDB(t)
-	// Moderator who ONLY has punishment.apply.ban (no punishment.modify)
+	// Moderator who ONLY has punishment.apply.game-abuse (no punishment.modify)
 	modOnlyApply := testPerms{
 		perms: map[string]bool{
-			"punishment.apply.ban": true,
+			"punishment.apply.game-abuse": true,
 		},
 	}
 	h := NewHandler(database, &config.Config{}, nil, modOnlyApply)
@@ -702,16 +702,16 @@ func TestPermissionsAndRemainingEndpoints(t *testing.T) {
 		t.Fatalf("login got %d", rec.Code)
 	}
 
-	// Mod with only punishment.apply.ban CAN issue a Ban
+	// Mod with only punishment.apply.game-abuse CAN issue a Ban
 	sev := "low"
 	reason := "Rule break"
 	rec = doProtoJSONReq(t, r, http.MethodPost, "/v1/panel/players/"+pUUID+"/punishments", &modlv1.PanelCreatePunishmentRequest{
-		TypeOrdinal: 3,
+		TypeOrdinal: 13,
 		Severity:    &sev,
 		Reason:      &reason,
 	})
 	if rec.Code != 200 {
-		t.Fatalf("expected 200 for punishment.apply.ban, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 for punishment.apply.game-abuse, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Mod without punishment.modify CANNOT add player note via panel
@@ -791,4 +791,3 @@ func TestPermissionsAndRemainingEndpoints(t *testing.T) {
 		t.Fatalf("expected 400 for invalid avatar uuid, got %d", rec.Code)
 	}
 }
-

@@ -222,9 +222,9 @@ func (s *Store) GetWebhookSettings(ctx context.Context, serverID string) *modlv1
 
 func (s *Store) scanPlayerRow(scanner interface{ Scan(...any) error }) (*Player, error) {
 	var (
-		p                             Player
-		usernamesJSON, notesJSON      string
-		ipsJSON, dataJSON             string
+		p                        Player
+		usernamesJSON, notesJSON string
+		ipsJSON, dataJSON        string
 	)
 	err := scanner.Scan(
 		&p.ID, &p.ServerID, &p.MinecraftUUID, &p.CurrentUsername,
@@ -659,6 +659,21 @@ func (s *Store) MarkDisconnected(ctx context.Context, serverID, rawUUID string, 
 	return s.savePlayerRecord(ctx, p)
 }
 
+func (s *Store) MarkDisconnectedAt(ctx context.Context, serverID, rawUUID string, sessionStartedAtMs int64) error {
+	var durMs int64
+	if sessionStartedAtMs > 0 {
+		now := httpx.NowMs()
+		if now > sessionStartedAtMs {
+			durMs = now - sessionStartedAtMs
+			const maxSessionMs = int64(24 * 60 * 60 * 1000)
+			if durMs > maxSessionMs {
+				durMs = maxSessionMs
+			}
+		}
+	}
+	return s.MarkDisconnected(ctx, serverID, rawUUID, durMs)
+}
+
 func (s *Store) UpdateLastServer(ctx context.Context, serverID, rawUUID, serverName string) error {
 	p, err := s.FindPlayerByUUID(ctx, serverID, rawUUID)
 	if err != nil || p == nil {
@@ -696,6 +711,58 @@ func (s *Store) FindOnlinePlayers(ctx context.Context, serverID string, limit in
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) FindOnlinePlayersCursor(ctx context.Context, serverID, cursor string, limit int) ([]*Player, string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(cursor) != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT `+playerSelectCols+` FROM players
+			WHERE server_id = ?
+			  AND COALESCE(json_extract(data_json, '$.isOnline'), 0) = 1
+			  AND minecraft_uuid > ?
+			ORDER BY minecraft_uuid ASC
+			LIMIT ?`,
+			serverID, strings.ToLower(strings.TrimSpace(cursor)), limit+1,
+		)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT `+playerSelectCols+` FROM players
+			WHERE server_id = ?
+			  AND COALESCE(json_extract(data_json, '$.isOnline'), 0) = 1
+			ORDER BY minecraft_uuid ASC
+			LIMIT ?`,
+			serverID, limit+1,
+		)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	var out []*Player
+	for rows.Next() {
+		p, scanErr := s.scanPlayerRow(rows)
+		if scanErr != nil {
+			return nil, "", scanErr
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	nextCursor := ""
+	if len(out) > limit {
+		out = out[:limit]
+		nextCursor = out[len(out)-1].MinecraftUUID
+	}
+	return out, nextCursor, nil
 }
 
 func (s *Store) MarkStalePlayersOffline(ctx context.Context, serverID string, onlineUUIDs map[string]bool, serverName string, nowMs int64) {
@@ -764,6 +831,10 @@ func (s *Store) AddUsername(ctx context.Context, serverID, rawUUID, username str
 }
 
 func (s *Store) AddPlayerNote(ctx context.Context, serverID, rawUUID, text, issuerName, issuerID string) (*Player, error) {
+	return s.AddPlayerNoteWithKind(ctx, serverID, rawUUID, text, issuerName, issuerID, "")
+}
+
+func (s *Store) AddPlayerNoteWithKind(ctx context.Context, serverID, rawUUID, text, issuerName, issuerID, kind string) (*Player, error) {
 	p, err := s.FindPlayerByUUID(ctx, serverID, rawUUID)
 	if err != nil {
 		return nil, err
@@ -781,6 +852,7 @@ func (s *Store) AddPlayerNote(ctx context.Context, serverID, rawUUID, text, issu
 		DateMs:     httpx.NowMs(),
 		IssuerName: storedIssuerName,
 		IssuerID:   issuerID,
+		Kind:       strings.TrimSpace(kind),
 	})
 	if err := s.savePlayerRecord(ctx, p); err != nil {
 		return nil, err
@@ -973,13 +1045,13 @@ const punishmentSelectCols = `
 
 func scanPunishmentRow(scanner interface{ Scan(...any) error }) (*Punishment, error) {
 	var (
-		pun                              Punishment
-		typeIDStr, reasonCol             string
-		notesJSON, evJSON, dataJSON      string
+		pun                               Punishment
+		typeIDStr, reasonCol              string
+		notesJSON, evJSON, dataJSON       string
 		expiresAt, durationMs, pardonedAt sql.NullInt64
-		pardonedInt, ipBanInt, silentInt int
-		wipeInt, blockAltsInt            int
-		updatedAt                        int64
+		pardonedInt, ipBanInt, silentInt  int
+		wipeInt, blockAltsInt             int
+		updatedAt                         int64
 	)
 	err := scanner.Scan(
 		&pun.ID, &pun.ServerID, &pun.PlayerID, &pun.PlayerUUID, &pun.PlayerUsername,
@@ -1162,6 +1234,11 @@ func (s *Store) buildPunishmentDataEnvelope(p *Punishment) string {
 }
 
 func (s *Store) InsertPunishment(ctx context.Context, p *Punishment) error {
+	return s.insertPunishment(ctx, s.db, p)
+}
+func (s *Store) insertPunishment(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, p *Punishment) error {
 	now := httpx.NowMs()
 	var expiresVal any
 	if p.ExpiresMs != nil {
@@ -1178,7 +1255,7 @@ func (s *Store) InsertPunishment(ctx context.Context, p *Punishment) error {
 		pardonedAtVal = *p.PardonedAtMs
 	}
 	reason := p.DataString(PunishmentKeyReason)
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO punishments (
 			id, server_id, player_id, player_uuid, player_username,
 			type, punishment_type_id, reason, issuer_uuid, issuer_name,
@@ -1561,9 +1638,9 @@ func (s *Store) FindReportedPlayerTickets(ctx context.Context, serverID, playerU
 	out := make([]map[string]any, 0)
 	for rows.Next() {
 		var (
-			id, typ, creatorName, creatorUUID, repPlayer, repUUID string
+			id, typ, creatorName, creatorUUID, repPlayer, repUUID       string
 			subject, status, priority, assignedJSON, chatJSON, dataJSON string
-			createdAt                                             int64
+			createdAt                                                   int64
 		)
 		if err := rows.Scan(&id, &typ, &creatorName, &creatorUUID, &repPlayer, &repUUID,
 			&subject, &status, &priority, &assignedJSON, &chatJSON, &dataJSON, &createdAt); err != nil {
@@ -2094,8 +2171,9 @@ func decodeNotes(raw string) []NoteEntry {
 		text, _ := m["text"].(string)
 		in, _ := m["issuerName"].(string)
 		iid, _ := m["issuerId"].(string)
+		kind, _ := m["kind"].(string)
 		ms, _ := parseFlexibleTimeMs(m["date"])
-		out = append(out, NoteEntry{ID: id, Text: text, DateMs: ms, IssuerName: in, IssuerID: iid})
+		out = append(out, NoteEntry{ID: id, Text: text, DateMs: ms, IssuerName: in, IssuerID: iid, Kind: kind})
 	}
 	return out
 }
@@ -2269,4 +2347,3 @@ func SortPunishmentsNewestFirst(puns []*Punishment) []*Punishment {
 	})
 	return cp
 }
-

@@ -61,6 +61,10 @@ func (h *Handler) PanelMediaRouter(perms models.PermissionChecker) chi.Router {
 func (h *Handler) RegisterPanelMedia(r chi.Router, perms models.PermissionChecker) {
 	r.Group(func(r chi.Router) {
 		r.Use(httpx.RequirePanelAuth)
+		r.Post("/staff-upload", h.panelStaffEvidenceUpload)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(httpx.RequirePanelAuth)
 		if perms != nil {
 			r.Use(httpx.RequirePanelPolicy(perms, PanelMediaPolicy))
 		}
@@ -235,6 +239,64 @@ func (h *Handler) panelConfirmUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteProto(w, r, http.StatusOK, toUploadProto(res))
+}
+
+
+func (h *Handler) panelStaffEvidenceUpload(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	if srv == nil {
+		httpx.WriteError(w, r, http.StatusNotFound, "Server not found")
+		return
+	}
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart form"})
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "file is required"})
+		return
+	}
+	defer file.Close()
+
+	uploadType := strings.ToLower(strings.TrimSpace(r.FormValue("uploadType")))
+	if uploadType != "evidence" && uploadType != "ticket" && uploadType != "appeal" && uploadType != "article" {
+		uploadType = "evidence"
+	}
+	entityID := strings.TrimSpace(r.FormValue("entityId"))
+	contentType := header.Header.Get("Content-Type")
+	res, err := h.svc.DirectUpload(
+		r.Context(),
+		srv.ID,
+		uploadType,
+		header.Filename,
+		contentType,
+		header.Size,
+		entityID,
+		true,
+		false,
+		file,
+		func(id string) string { return buildMediaFileURL(r, id) },
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidInput), errors.Is(err, ErrQuotaExceeded):
+			httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		default:
+			httpx.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to upload evidence file"})
+		}
+		return
+	}
+	relURL := "/v1/public/media/file/" + url.PathEscape(res.ID)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"id":          res.ID,
+		"key":         res.Key,
+		"url":         res.URL,
+		"relativeUrl": relURL,
+		"fileName":    res.FileName,
+		"contentType": res.ContentType,
+		"size":        res.Size,
+	})
 }
 
 func (h *Handler) panelDirectUpload(w http.ResponseWriter, r *http.Request) {
@@ -545,7 +607,7 @@ func (h *Handler) storageGetQuota(w http.ResponseWriter, r *http.Request) {
 		UsedFormatted:      q.UsedFormatted,
 		MaxFormatted:       q.MaxFormatted,
 		ByType:             q.ByType,
-		IsPremium:          q.IsPremium,
+		IsPremium:          true,
 		StorageOverageRate: q.StorageOverageRate,
 		AiQuota: &modlv1.AiQuotaInfo{
 			ByService: map[string]int64{"other": 0},

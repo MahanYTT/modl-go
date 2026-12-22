@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"modl-go/internal/config"
@@ -33,7 +34,7 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 	defer sqlDB.Close()
 
 	srv := &models.Server{ID: "srv1", ServerName: "TestSMP", CustomDomain: "test.local", AdminEmail: "owner@test.local", APIKey: "modl_k1"}
-	cfg := &config.Config{SingleTenant: true}
+	cfg := &config.Config{SingleTenant: true, SessionCookieName: "modl_session", SessionDurationSec: 3600}
 	rh := role.NewHandler(sqlDB, nil)
 	sh := staff.NewHandler(sqlDB, cfg, email.NewSender(cfg), nil, rh)
 
@@ -57,7 +58,36 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 		sh.RegisterMinecraftV1Routes(r)
 	})
 
-	// Create staff member
+	// 1. Assign Minecraft player to Super Admin using percent-encoded email (owner%40test.local) BEFORE any staff row exists -> must auto-upsert!
+	ownerUUID := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	reqOwner := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/owner%40test.local/minecraft-player",
+		bytes.NewBufferString(`{"minecraft_uuid":"`+ownerUUID+`","minecraft_username":"OwnerMC"}`))
+	reqOwner.Header.Set("Content-Type", "application/json")
+	recOwner := httptest.NewRecorder()
+	r.ServeHTTP(recOwner, reqOwner)
+	if recOwner.Code != http.StatusOK {
+		t.Fatalf("super-admin encoded email assign mc player failed %d: %s", recOwner.Code, recOwner.Body.String())
+	}
+
+	// Also verify assigning via "super-admin" ID param works seamlessly
+	reqSuperID := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/super-admin/minecraft-player",
+		bytes.NewBufferString(`{"minecraft_uuid":"`+ownerUUID+`","minecraft_username":"MahanYTT"}`))
+	reqSuperID.Header.Set("Content-Type", "application/json")
+	recSuperID := httptest.NewRecorder()
+	r.ServeHTTP(recSuperID, reqSuperID)
+	if recSuperID.Code != http.StatusOK {
+		t.Fatalf("super-admin id assign mc player failed %d: %s", recSuperID.Code, recSuperID.Body.String())
+	}
+
+	// Verify GET /v1/panel/staff shows Super Admin with MahanYTT assigned and no duplicate row
+	reqList := httptest.NewRequest(http.MethodGet, "/v1/panel/staff", nil)
+	recList := httptest.NewRecorder()
+	r.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), "MahanYTT") {
+		t.Fatalf("expected MahanYTT in staff list, got %d: %s", recList.Code, recList.Body.String())
+	}
+
+	// Create regular staff member
 	req := httptest.NewRequest(http.MethodPost, "/v1/panel/staff", bytes.NewBufferString(`{"email":"mod@test.local","username":"ModUser","role":"Moderator"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -66,9 +96,9 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 		t.Fatalf("create staff %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Assign Minecraft UUID
+	// Assign Minecraft UUID using percent-encoded email
 	uuid := "123e4567-e89b-12d3-a456-426614174000"
-	req2 := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/mod@test.local/minecraft-player", bytes.NewBufferString(`{"minecraft_uuid":"`+uuid+`","minecraft_username":"ModMC"}`))
+	req2 := httptest.NewRequest(http.MethodPatch, "/v1/panel/staff/mod%40test.local/minecraft-player", bytes.NewBufferString(`{"minecraft_uuid":"`+uuid+`","minecraft_username":"ModMC"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
 	r.ServeHTTP(rec2, req2)
@@ -95,5 +125,43 @@ func TestStaffCRUDAnd2FA(t *testing.T) {
 	r.ServeHTTP(rec4, req4)
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("verify 2fa %d: %s", rec4.Code, rec4.Body.String())
+	}
+
+	// Invite staff -> GET preview must NOT consume token; POST accepts, saves username, sets session cookie, and consumes token
+	reqInv := httptest.NewRequest(http.MethodPost, "/v1/panel/staff/invite", bytes.NewBufferString(`{"email":"helper@test.local","role":"Moderator"}`))
+	reqInv.Header.Set("Content-Type", "application/json")
+	recInv := httptest.NewRecorder()
+	r.ServeHTTP(recInv, reqInv)
+	if recInv.Code != http.StatusOK {
+		t.Fatalf("invite staff %d: %s", recInv.Code, recInv.Body.String())
+	}
+	var tok string
+	if err := sqlDB.QueryRow(`SELECT token FROM invitations WHERE email = 'helper@test.local'`).Scan(&tok); err != nil || tok == "" {
+		t.Fatalf("expected stored invite token, got err=%v", err)
+	}
+	for i := 0; i < 2; i++ {
+		reqPrev := httptest.NewRequest(http.MethodGet, "/v1/public/staff/invitations/accept?token="+tok, nil)
+		recPrev := httptest.NewRecorder()
+		r.ServeHTTP(recPrev, reqPrev)
+		if recPrev.Code != http.StatusOK || !strings.Contains(recPrev.Body.String(), `"helper@test.local"`) {
+			t.Fatalf("preview #%d failed %d: %s", i+1, recPrev.Code, recPrev.Body.String())
+		}
+	}
+	reqAcc := httptest.NewRequest(http.MethodPost, "/v1/public/staff/invitations/accept", bytes.NewBufferString(`{"token":"`+tok+`","username":"Schnackee"}`))
+	reqAcc.Header.Set("Content-Type", "application/json")
+	recAcc := httptest.NewRecorder()
+	r.ServeHTTP(recAcc, reqAcc)
+	if recAcc.Code != http.StatusOK || !strings.Contains(recAcc.Body.String(), `"Schnackee"`) {
+		t.Fatalf("accept invite failed %d: %s", recAcc.Code, recAcc.Body.String())
+	}
+	if len(recAcc.Result().Cookies()) == 0 {
+		t.Fatalf("expected session cookie on invitation accept")
+	}
+	reqAgain := httptest.NewRequest(http.MethodPost, "/v1/public/staff/invitations/accept", bytes.NewBufferString(`{"token":"`+tok+`","username":"Schnackee"}`))
+	reqAgain.Header.Set("Content-Type", "application/json")
+	recAgain := httptest.NewRecorder()
+	r.ServeHTTP(recAgain, reqAgain)
+	if recAgain.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on reused invite token, got %d", recAgain.Code)
 	}
 }

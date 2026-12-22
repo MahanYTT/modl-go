@@ -1,7 +1,6 @@
 package player
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +12,9 @@ import (
 	"time"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/config"
+	"modl-go/internal/discord"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
 	"modl-go/internal/realtime"
@@ -63,6 +64,10 @@ func (svc *Service) CalculateStatus(ctx context.Context, serverID string, punish
 	types := svc.store.GetPunishmentTypes(ctx, serverID)
 	typesByOrd := indexTypesByOrdinal(types)
 	thresholds := svc.store.GetThresholdSettings(ctx, serverID)
+	return svc.calculateStatus(punishments, typesByOrd, thresholds)
+}
+
+func (svc *Service) calculateStatus(punishments []*Punishment, typesByOrd map[int]PunishmentType, thresholds OffenderThresholdSettings) PlayerStatus {
 	socialExpMs := thresholds.Social.PointExpiryMs()
 	gameplayExpMs := thresholds.Gameplay.PointExpiryMs()
 	now := httpx.NowMs()
@@ -243,7 +248,7 @@ func (svc *Service) CalculateDuration(ctx context.Context, serverID string, exis
 		return nil, "", ""
 	}
 	thresholds := svc.store.GetThresholdSettings(ctx, serverID)
-	st := svc.CalculateStatus(ctx, serverID, existing)
+	st := svc.calculateStatus(existing, typesByOrd, thresholds)
 	relevantPts := st.GameplayPoints
 	if pt.IsSocial() {
 		relevantPts = st.SocialPoints
@@ -270,13 +275,14 @@ func (svc *Service) ValidatePunishmentPermission(ctx context.Context, srv *model
 	if srv == nil || strings.TrimSpace(email) == "" {
 		return 403, "No authenticated user found for permission check"
 	}
-	if svc.perms.IsSuperAdmin(srv, email) {
-		return 200, ""
-	}
+
 	types := svc.store.GetPunishmentTypes(ctx, srv.ID)
 	pt, ok := indexTypesByOrdinal(types)[typeOrdinal]
 	if !ok {
 		return 400, "Invalid punishment type"
+	}
+	if svc.perms.IsSuperAdmin(srv, email) {
+		return 200, ""
 	}
 	applyPerm := "punishment.apply." + strings.ReplaceAll(strings.ToLower(pt.Name), " ", "-")
 	roleID := svc.perms.PanelRoleID(ctx, srv, email)
@@ -304,6 +310,9 @@ var clientSettableDataKeys = map[string]bool{
 }
 
 func (svc *Service) CreatePunishment(ctx context.Context, srv *models.Server, rawUUID string, req CreatePunishmentInput, isMinecraft bool) (string, int, string) {
+	if req.Duration != nil && *req.Duration > MaxPunishmentDurationMs {
+		return "", 400, "duration exceeds maximum allowed limit"
+	}
 	if len(req.Reason) > MaxReasonLength {
 		return "", 400, fmt.Sprintf("reason must be at most %d characters", MaxReasonLength)
 	}
@@ -519,13 +528,26 @@ func (svc *Service) CreatePunishment(ctx context.Context, srv *models.Server, ra
 		Data:              data,
 	}
 
-	if err := svc.store.InsertPunishment(ctx, pun); err != nil {
-		return "", 500, "Failed to create punishment"
-	}
-
 	issuerDisplay := svc.store.ResolveIssuerName(ctx, srv.ID, req.IssuerID, req.IssuerName)
-	if len(req.AttachedTicketIds) > 0 {
+	extra, code, msg := svc.prepareCascade(ctx, srv, pl, pun, req.Cascade)
+	if code != 200 {
+		return "", code, msg
+	}
+	if isMinecraft {
+		if err := svc.store.InsertPunishment(ctx, pun); err != nil {
+			return "", 500, "Failed to create punishment"
+		}
 		svc.store.CloseTicketsForPunishment(ctx, srv.ID, req.AttachedTicketIds, issuerDisplay)
+	} else {
+		if code, msg := svc.store.commitPanelPunishments(ctx, pun, extra, issuerDisplay, req); code != 200 {
+			return "", code, msg
+		}
+		for _, a := range extra {
+			svc.publishPunishmentIssued(ctx, srv, a.player, a.punishment)
+		}
+		if svc.hub != nil && len(tickets) > 0 {
+			svc.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_TICKETS, "")
+		}
 	}
 
 	svc.store.RecordModerationLog(ctx, srv.ID, issuerDisplay, fmt.Sprintf("%s issued for %s", typeName, pl.LatestUsername()))
@@ -534,10 +556,12 @@ func (svc *Service) CreatePunishment(ctx context.Context, srv *models.Server, ra
 	svc.publishPunishmentIssued(ctx, srv, pl, pun)
 
 	durText := "Permanent"
-	if calcDuration != nil {
+	if req.TypeOrdinal == 0 {
+		durText = "Instant"
+	} else if calcDuration != nil {
 		durText = FormatDuration(*calcDuration, *calcDuration < 0)
 	}
-	svc.sendWebhookAsync(ctx, srv, map[string]string{
+	vars := map[string]string{
 		"id":         punID,
 		"playerName": pl.LatestUsername(),
 		"type":       typeName,
@@ -546,8 +570,13 @@ func (svc *Service) CreatePunishment(ctx context.Context, srv *models.Server, ra
 		"duration":   durText,
 		"issuer":     issuerDisplay,
 		"ticketId":   strings.Join(req.AttachedTicketIds, ", "),
-	})
+	}
 
+	svc.sendWebhookAsync(ctx, srv, vars)
+	for _, alt := range extra {
+		vars["id"], vars["playerName"] = alt.punishment.ID, alt.player.LatestUsername()
+		svc.sendWebhookAsync(ctx, srv, vars)
+	}
 	return punID, 200, ""
 }
 
@@ -1705,6 +1734,7 @@ func (svc *Service) ToSimplePunishment(pun *Punishment, typesByOrd map[int]Punis
 		IssuerName:        resolveIssuer(pun.IssuerID, pun.IssuerName, resolvedIssuers),
 		IssuedAt:          pun.IssuedMs,
 		PlayerDescription: playerDesc,
+		Silent:            pun.Silent || pun.DataBool(PunishmentKeySilent),
 		Modifications:     mods,
 	}
 }
@@ -1720,7 +1750,7 @@ func (svc *Service) PreviewPunishment(ctx context.Context, serverID, rawUUID str
 		return PunishmentPreview{Status: 400, Success: false, Message: "Punishment type not found"}
 	}
 	thresholds := svc.store.GetThresholdSettings(ctx, serverID)
-	st := svc.CalculateStatus(ctx, serverID, pl.Punishments)
+	st := svc.calculateStatus(pl.Punishments, indexTypesByOrdinal(types), thresholds)
 	isSocial := pt.IsSocial()
 	relevantPts := st.GameplayPoints
 	var offLevel string
@@ -1732,7 +1762,17 @@ func (svc *Service) PreviewPunishment(ctx context.Context, serverID, rawUUID str
 	}
 	displayStatus := OffenseDisplayStatus(offLevel)
 
+	var prior, queued int
+	for _, p := range pl.Punishments {
+		if p.TypeOrdinal == typeOrdinal && !p.IsPardoned() {
+			prior++
+			if p.IsUnstarted() {
+				queued++
+			}
+		}
+	}
 	prev := PunishmentPreview{
+		PriorOffenses: prior, OffenseLevel: offLevel, Queued: queued,
 		Status:                       200,
 		Success:                      true,
 		OffenderStatus:               displayStatus,
@@ -2056,7 +2096,16 @@ func (svc *Service) GetLinkedAccountsPanel(ctx context.Context, serverID, rawUUI
 				}
 			}
 		}
+		shared, direct := sharedNetworks(pl, lp)
+		risk := "Low"
+		if direct > 1 || mutes > 0 {
+			risk = "Elevated"
+		}
+		if bans > 0 {
+			risk = "High"
+		}
 		out = append(out, LinkedAccountView{
+			SharedIPs: shared, DirectIPs: direct, Risk: risk,
 			MinecraftUUID:    lp.MinecraftUUID,
 			Username:         lp.LatestUsername(),
 			ActiveBans:       bans,
@@ -2441,6 +2490,7 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 	svc.store.UpdateServerActivity(ctx, srv.ID, nowMs, nil)
 	svc.store.UpsertServerInstanceSnapshot(ctx, srv.ID, serverName, 0, platformType, serverVersion, clientIP, pluginVersion, nowMs)
 
+	isV3 := strings.HasPrefix(strings.TrimSpace(pluginVersion), "3.")
 	rtURL := ""
 	domain := strings.TrimSpace(svc.cfg.ModlDomain)
 	if svc.cfg.RealtimeEnabled && domain != "" {
@@ -2456,39 +2506,56 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 		}
 		rtURL = scheme + "://" + hostWithPort + "/v1/realtime/ws"
 	}
-	rtEnabled := svc.cfg.RealtimeEnabled && rtURL != ""
+	rtEnabled := svc.cfg.RealtimeEnabled && (rtURL != "" || isV3)
 	var rtURLVal any
 	var topics []string
 	if rtEnabled {
-		rtURLVal = rtURL
-		topics = []string{
-			"TOPIC_MINECRAFT_PERMISSIONS",
-			"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
-			"TOPIC_MINECRAFT_PUNISHMENTS",
-			"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
-			"TOPIC_MINECRAFT_STAFF_NOTIFICATIONS",
-			"TOPIC_MINECRAFT_STAFF_2FA",
-			"TOPIC_MINECRAFT_MIGRATION_TASKS",
-			"TOPIC_MINECRAFT_STAT_WIPES",
+		if isV3 {
+			topics = []string{
+				"TOPIC_MINECRAFT_PERMISSIONS",
+				"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
+				"TOPIC_MINECRAFT_STAFF_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_PUNISHMENTS",
+				"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_STAFF_2FA",
+				"TOPIC_MINECRAFT_FEATURE_SETTINGS",
+				"TOPIC_NETWORK_MODERATION",
+				"TOPIC_NETWORK_MEMBER_ACTIONS",
+				"TOPIC_NETWORK_REPLAY_CAPTURE",
+				"TOPIC_NETWORK_ROSTER",
+			}
+		} else {
+			rtURLVal = rtURL
+			topics = []string{
+				"TOPIC_MINECRAFT_PERMISSIONS",
+				"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
+				"TOPIC_MINECRAFT_PUNISHMENTS",
+				"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_STAFF_NOTIFICATIONS",
+				"TOPIC_MINECRAFT_STAFF_2FA",
+				"TOPIC_MINECRAFT_MIGRATION_TASKS",
+				"TOPIC_MINECRAFT_STAT_WIPES",
+			}
 		}
 	} else {
 		topics = []string{}
 	}
 
-	panelScheme := "https"
-	if strings.HasPrefix(srv.CustomDomain, "localhost") || strings.HasPrefix(srv.CustomDomain, "127.0.0.1") {
-		panelScheme = "http"
-	}
-
-	return map[string]any{
-		"panelUrl":                panelScheme + "://" + srv.CustomDomain,
+	resp := map[string]any{
+		"panelUrl":                panelURLForServer(srv, svc.cfg),
 		"timestamp":               now.Format(time.RFC3339Nano),
 		"serverInstanceId":        NewShortID() + "-" + NewShortID(),
 		"realtimeEnabled":         rtEnabled,
-		"realtimeUrl":             rtURLVal,
 		"realtimeProtocolVersion": realtime.ProtocolVersion,
 		"realtimeTopics":          topics,
+		"modlVersion":             httpx.ModlServerVersion,
+		"networkHub":              true,
+		"serverKeyName":           srv.ServerName,
 	}
+	if !isV3 {
+		resp["realtimeUrl"] = rtURLVal
+	}
+	return resp
 }
 
 func (svc *Service) ApplyPresence(ctx context.Context, srv *models.Server, onlinePlayers []SyncOnlinePlayerInput, serverName string) {
@@ -3011,10 +3078,10 @@ func (svc *Service) publishPunishmentIssued(ctx context.Context, srv *models.Ser
 	typesByOrd := indexTypesByOrdinal(svc.store.GetPunishmentTypes(ctx, srv.ID))
 	resolved := svc.store.ResolveIssuerNames(ctx, srv.ID, collectIssuerIDs(pun))
 	sp := svc.ToSimplePunishment(pun, typesByOrd, resolved)
-	svc.hub.PushPunishments(srv.ID, []*modlv1.SyncPendingPunishment{{
+	svc.hub.PushPunishmentsV3(srv.ID, []*modlv3.SyncPendingPunishment{{
 		MinecraftUuid: pl.MinecraftUUID,
 		Username:      pl.LatestUsername(),
-		Punishment:    toSimplePunishmentProto(sp),
+		Punishment:    toSimplePunishmentV3Proto(sp),
 	}}, nil)
 }
 
@@ -3063,32 +3130,7 @@ func (svc *Service) sendWebhookAsync(ctx context.Context, srv *models.Server, va
 	}
 	desc := fmt.Sprintf("**Player:** %s\n**Type:** %s\n**Duration:** %s\n**Reason:** %s\n**Issuer:** %s",
 		vars["playerName"], vars["type"], vars["duration"], vars["reason"], vars["issuer"])
-	payload := map[string]any{
-		"embeds": []map[string]any{{
-			"title":       "Punishment Issued (" + vars["id"] + ")",
-			"description": desc,
-			"color":       0xE74C3C,
-		}},
-	}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	go func() {
-		reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(b))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		safeClient := httpx.SafeOutboundHTTPClient(5 * time.Second)
-		resp, err := safeClient.Do(req)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-		}
-	}()
+	discord.Notify(ws, "Punishment issued · #"+vars["id"], desc, 0xe66b7c)
 }
 
 // --- Pure Helpers ---

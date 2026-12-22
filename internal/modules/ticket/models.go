@@ -37,19 +37,19 @@ const (
 type AppealWorkflowStatus string
 
 const (
-	AppealOpen                    AppealWorkflowStatus = "open"
-	AppealUnderReview             AppealWorkflowStatus = "under_review"
-	AppealPendingPlayerResponse   AppealWorkflowStatus = "pending_player_response"
-	AppealApproved                AppealWorkflowStatus = "approved"
-	AppealRejected                AppealWorkflowStatus = "rejected"
+	AppealOpen                  AppealWorkflowStatus = "open"
+	AppealUnderReview           AppealWorkflowStatus = "under_review"
+	AppealPendingPlayerResponse AppealWorkflowStatus = "pending_player_response"
+	AppealApproved              AppealWorkflowStatus = "approved"
+	AppealRejected              AppealWorkflowStatus = "rejected"
 )
 
 var (
-	nonAlphaNumRe   = regexp.MustCompile(`[^a-z0-9]+`)
-	edgeUnderscore  = regexp.MustCompile(`^_+|_+$`)
-	uuidDashedRe    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	uuidUndashedRe  = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
-	mcUsernameRe    = regexp.MustCompile(`^[a-zA-Z0-9_.]{2,16}$`)
+	nonAlphaNumRe  = regexp.MustCompile(`[^a-z0-9]+`)
+	edgeUnderscore = regexp.MustCompile(`^_+|_+$`)
+	uuidDashedRe   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	uuidUndashedRe = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	mcUsernameRe   = regexp.MustCompile(`^[a-zA-Z0-9_.]{2,16}$`)
 )
 
 func NormalizeAliasKey(v string) string {
@@ -62,7 +62,7 @@ func ParseTicketCategory(v string) (TicketCategory, error) {
 	switch NormalizeAliasKey(v) {
 	case "bug", "bug_report":
 		return CategoryBug, nil
-	case "player", "player_report", "report":
+	case "player", "player_report", "report", "game", "game_report":
 		return CategoryPlayer, nil
 	case "chat", "chat_report":
 		return CategoryChat, nil
@@ -325,13 +325,20 @@ type SuggestedAction struct {
 }
 
 type AIAnalysisResult struct {
-	Analysis                string           `json:"analysis,omitempty"`
-	Confidence              *float64         `json:"confidence,omitempty"`
-	AnalyzedAtMs            int64            `json:"analyzedAt,omitempty"`
-	RawResponse             string           `json:"rawResponse,omitempty"`
-	SuggestedAction         *SuggestedAction `json:"suggestedAction,omitempty"`
-	WasAppliedAutomatically bool             `json:"wasAppliedAutomatically"`
-	Dismissed               bool             `json:"dismissed"`
+	Context                   []ChatMessage    `json:"context,omitempty"`
+	Analysis                  string           `json:"analysis,omitempty"`
+	Confidence                *float64         `json:"confidence,omitempty"`
+	AnalyzedAtMs              int64            `json:"analyzedAt,omitempty"`
+	RawResponse               string           `json:"rawResponse,omitempty"`
+	SuggestedAction           *SuggestedAction `json:"suggestedAction,omitempty"`
+	Severity                  string           `json:"severity,omitempty"`
+	FlaggedMessageIndices     []int            `json:"flaggedMessageIndices,omitempty"`
+	RecommendedPunishmentName string           `json:"recommendedPunishmentName,omitempty"`
+	RecommendedCategory       string           `json:"recommendedCategory,omitempty"`
+	RecommendedReason         string           `json:"recommendedReason,omitempty"`
+	Mode                      string           `json:"mode,omitempty"`
+	WasAppliedAutomatically   bool             `json:"wasAppliedAutomatically"`
+	Dismissed                 bool             `json:"dismissed"`
 }
 
 type Ticket struct {
@@ -442,6 +449,7 @@ type MinecraftCreateTicketRequestJSON struct {
 	Priority           string   `json:"priority"`
 	CreatedServer      string   `json:"createdServer"`
 	ReplayURL          string   `json:"replayUrl"`
+	AutomatedSource    string   `json:"automatedSource"`
 }
 
 type MinecraftClaimTicketRequestJSON struct {

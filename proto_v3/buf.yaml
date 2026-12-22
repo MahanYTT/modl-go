@@ -1,0 +1,6 @@
+version: v2
+modules:
+  - path: .
+    name: buf.build/modl-gg/proto-v3
+deps:
+  - buf.build/bufbuild/protovalidate

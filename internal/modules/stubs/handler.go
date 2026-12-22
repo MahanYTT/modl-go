@@ -92,7 +92,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 }
 
 func (h *Handler) billingStatus(w http.ResponseWriter, r *http.Request) {
-	plan := "PRO"
+	plan := "PREMIUM"
 	st := "ACTIVE"
 	gf := true
 	maxBytes := int64(100 * 1024 * 1024 * 1024)

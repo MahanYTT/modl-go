@@ -46,6 +46,8 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 				Rule: models.RulePermitAll,
 			}))
 			r.Get("/alerts", h.getVisibleAlerts)
+			r.Get("/command-center", h.getCommandCenter)
+			r.Get("/spotlight", h.getSpotlight)
 		})
 	})
 }
@@ -60,6 +62,36 @@ func (h *Handler) RegisterMinecraftV3Routes(r chi.Router) {
 	r.Route("/dashboard", func(r chi.Router) {
 		r.Get("/stats", h.getMinecraftStatsV3)
 	})
+}
+
+func (h *Handler) getCommandCenter(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	if srv == nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Server context required")
+		return
+	}
+	period := r.URL.Query().Get("period")
+	resp, err := h.service.GetCommandCenter(r.Context(), srv, period)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load command center")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) getSpotlight(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	if srv == nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Server context required")
+		return
+	}
+	q := r.URL.Query().Get("q")
+	items, err := h.service.SearchSpotlight(r.Context(), srv.ID, q)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Spotlight search failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": items})
 }
 
 func (h *Handler) getMetrics(w http.ResponseWriter, r *http.Request) {

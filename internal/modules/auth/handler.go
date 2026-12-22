@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -20,21 +21,33 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const sessionRefreshThresholdMs = 10 * 60 * 1000
 
 type Handler struct {
-	db     *sql.DB
-	cfg    *config.Config
-	mailer *email.Sender
-	roles  *role.Handler
-	hub    *realtime.Hub
+	db           *sql.DB
+	cfg          *config.Config
+	mailer       *email.Sender
+	roles        *role.Handler
+	hub          *realtime.Hub
+	loginLimiter *httpx.AuthRateLimiter
+	codeLimiter  *httpx.AuthRateLimiter
+	linkLimiter  *httpx.AuthRateLimiter
 }
 
 func NewHandler(db *sql.DB, cfg *config.Config, mailer *email.Sender, roles *role.Handler) *Handler {
-	return &Handler{db: db, cfg: cfg, mailer: mailer, roles: roles}
+	return &Handler{
+		db:           db,
+		cfg:          cfg,
+		mailer:       mailer,
+		roles:        roles,
+		loginLimiter: httpx.NewAuthRateLimiter(20, 5*time.Minute),
+		codeLimiter:  httpx.NewAuthRateLimiter(8, 5*time.Minute),
+		linkLimiter:  httpx.NewAuthRateLimiter(12, 5*time.Minute),
+	}
 }
 
 func (h *Handler) SetHub(hub *realtime.Hub) {
@@ -53,8 +66,14 @@ func (h *Handler) RevokeToken(ctx context.Context, serverID, token string) {
 }
 
 func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
+	r.Get("/capabilities", h.getCapabilities)
+	r.Get("/presence", h.presence)
 	r.Post("/send-email-code", h.sendEmailCode)
 	r.Post("/verify-email-code", h.verifyEmailCode)
+	r.Post("/login-password", h.loginPassword)
+	r.Post("/link", h.consumeLoginLink)
+	r.Post("/password", h.updatePassword)
+	r.Get("/security-status", h.getSecurityStatus)
 	r.Post("/logout", h.logout)
 	r.Get("/me", h.getCurrentUser)
 	r.Patch("/profile", h.updateProfile)
@@ -75,6 +94,202 @@ func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
 		r.Post("/login/options", h.webauthnLoginOptions)
 		r.Post("/login/verify", h.webauthnLoginVerify)
 	})
+}
+
+func (h *Handler) getCapabilities(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	smtpConfigured := h.mailer != nil && h.mailer.IsConfigured()
+	if srv == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"serverExists":      false,
+			"smtpConfigured":    smtpConfigured,
+			"passkeysSupported": true,
+			"passwordSupported": true,
+		})
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"serverExists":      true,
+		"serverName":        srv.ServerName,
+		"domain":            srv.CustomDomain,
+		"smtpConfigured":    smtpConfigured,
+		"passkeysSupported": true,
+		"passwordSupported": true,
+	})
+}
+
+func (h *Handler) loginPassword(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	if srv == nil {
+		httpx.WriteError(w, r, http.StatusNotFound, "Server not found")
+		return
+	}
+	var body struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := httpx.ReadJSON(r, &body); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	em := strings.ToLower(strings.TrimSpace(body.Email))
+	pw := body.Password
+	if !h.loginLimiter.Allow("pw:" + httpx.GetClientIP(r) + ":" + em) {
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "Too many sign-in attempts; please wait a few minutes")
+		return
+	}
+	if em == "" || pw == "" || !h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
+		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{
+			Success: false,
+			Message: "Invalid email or password",
+		})
+		return
+	}
+
+	var storedHash string
+	_ = h.db.QueryRowContext(r.Context(),
+		`SELECT COALESCE(password_hash, '') FROM staff WHERE server_id = ? AND LOWER(email) = ? LIMIT 1`,
+		srv.ID, em,
+	).Scan(&storedHash)
+
+	authenticated := false
+	if storedHash != "" {
+		if bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(pw)) == nil {
+			authenticated = true
+		}
+	} else if h.roles.IsSuperAdmin(srv, em) && h.cfg != nil && strings.TrimSpace(h.cfg.BootstrapAdminPassword) != "" {
+		if subtle.ConstantTimeCompare([]byte(pw), []byte(h.cfg.BootstrapAdminPassword)) == 1 {
+			authenticated = true
+		}
+	}
+
+	if !authenticated {
+		msg := "Invalid email or password"
+		if storedHash == "" && (h.cfg == nil || strings.TrimSpace(h.cfg.BootstrapAdminPassword) == "") {
+			msg = "No password set for this account yet — sign in once with Email OTP or Passkey, then set a password in Account Security."
+		}
+		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{
+			Success: false,
+			Message: msg,
+		})
+		return
+	}
+
+	sess, err := h.CreateSession(r.Context(), srv.ID, em, httpx.GetClientIP(r), r.UserAgent())
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
+	http.SetCookie(w, httpx.CreateSessionCookie(h.cfg, sess.ID))
+	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{
+		Success: true,
+		Message: "Authenticated successfully",
+	})
+}
+
+func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	emailAddr := httpx.GetSessionEmail(r)
+	if srv == nil || emailAddr == "" {
+		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{Success: false, Message: "Not authenticated"})
+		return
+	}
+	var body struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := httpx.ReadJSON(r, &body); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	if len(body.NewPassword) < 8 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Password must be at least 8 characters")
+		return
+	}
+	em := strings.ToLower(strings.TrimSpace(emailAddr))
+	var existingHash string
+	_ = h.db.QueryRowContext(r.Context(),
+		`SELECT COALESCE(password_hash, '') FROM staff WHERE server_id = ? AND LOWER(email) = ? LIMIT 1`,
+		srv.ID, em,
+	).Scan(&existingHash)
+
+	if existingHash != "" {
+		if bcrypt.CompareHashAndPassword([]byte(existingHash), []byte(body.CurrentPassword)) != nil {
+			httpx.WriteError(w, r, http.StatusUnauthorized, "Current password is incorrect")
+			return
+		}
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(body.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to hash password")
+		return
+	}
+
+	h.ensureStaffRowForUser(r.Context(), srv, em)
+	_, err = h.db.ExecContext(r.Context(),
+		`UPDATE staff SET password_hash = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
+		string(hashed), httpx.NowMs(), srv.ID, em,
+	)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to save password")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Password updated"})
+}
+
+func (h *Handler) getSecurityStatus(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	emailAddr := httpx.GetSessionEmail(r)
+	if srv == nil || emailAddr == "" {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "Not authenticated")
+		return
+	}
+	em := strings.ToLower(strings.TrimSpace(emailAddr))
+	var existingHash, mcUUID, mcUser string
+	_ = h.db.QueryRowContext(r.Context(),
+		`SELECT COALESCE(password_hash, ''), COALESCE(assigned_minecraft_uuid, ''), COALESCE(assigned_minecraft_username, '') FROM staff WHERE server_id = ? AND LOWER(email) = ? LIMIT 1`,
+		srv.ID, em,
+	).Scan(&existingHash, &mcUUID, &mcUser)
+	var passkeyCount int
+	_ = h.db.QueryRowContext(r.Context(),
+		`SELECT COUNT(*) FROM webauthn_credentials WHERE server_id = ? AND LOWER(email) = ?`,
+		srv.ID, em,
+	).Scan(&passkeyCount)
+
+	hasPassword := existingHash != "" || (h.roles.IsSuperAdmin(srv, em) && h.cfg != nil && strings.TrimSpace(h.cfg.BootstrapAdminPassword) != "")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"hasPassword":       hasPassword,
+		"passkeyCount":      passkeyCount,
+		"minecraftUuid":     mcUUID,
+		"minecraftUsername": mcUser,
+		"isSuperAdmin":      h.roles.IsSuperAdmin(srv, em),
+	})
+}
+
+func (h *Handler) ensureStaffRowForUser(ctx context.Context, srv *models.Server, emailAddr string) {
+	em := strings.ToLower(strings.TrimSpace(emailAddr))
+	if srv == nil || em == "" {
+		return
+	}
+	var cnt int
+	_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM staff WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, em).Scan(&cnt)
+	if cnt > 0 {
+		return
+	}
+	if h.roles.IsSuperAdmin(srv, em) {
+		now := httpx.NowMs()
+		uname := strings.Split(em, "@")[0]
+		if uname == "" {
+			uname = "Admin"
+		}
+		_, _ = h.db.ExecContext(ctx, `
+			INSERT INTO staff (id, server_id, email, username, role_id, language, date_format, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 'en', 'MM/dd/yyyy', ?, ?)
+			ON CONFLICT(server_id, email) DO NOTHING`,
+			httpx.NewID(), srv.ID, em, uname, role.SuperAdminRoleID, now, now,
+		)
+	}
 }
 
 func (h *Handler) CreateSession(ctx context.Context, serverID, emailAddr, ip, ua string) (*models.AuthSession, error) {
@@ -127,6 +342,10 @@ func (h *Handler) sendEmailCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	em := strings.ToLower(strings.TrimSpace(req.Email))
+	if !h.codeLimiter.Allow("otp-send:" + httpx.GetClientIP(r) + ":" + em) {
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "Too many verification code requests; please wait a few minutes")
+		return
+	}
 	if h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
 		code := httpx.GenerateNumericCode(6)
 		hash := httpx.HashOneTimeCode(code, h.cfg.AuthCodeHashSecret)
@@ -156,6 +375,10 @@ func (h *Handler) verifyEmailCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	em := strings.ToLower(strings.TrimSpace(req.Email))
+	if !h.loginLimiter.Allow("otp-verify:" + httpx.GetClientIP(r) + ":" + em) {
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "Too many verification attempts; please wait a few minutes")
+		return
+	}
 	var hash string
 	var attempts int
 	var exp int64
@@ -265,34 +488,7 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	normEmail := strings.ToLower(strings.TrimSpace(emailAddr))
 	now := httpx.NowMs()
-
-	var exists int
-	_ = h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM staff WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, normEmail).Scan(&exists)
-	if exists == 0 && h.roles.IsSuperAdmin(srv, emailAddr) {
-		uname := strings.Split(normEmail, "@")[0]
-		if req.Username != nil && strings.TrimSpace(*req.Username) != "" {
-			uname = strings.TrimSpace(*req.Username)
-		}
-		lang := "en"
-		if req.Language != nil && strings.TrimSpace(*req.Language) != "" {
-			lang = strings.TrimSpace(*req.Language)
-		}
-		df := "MM/dd/yyyy"
-		if req.DateFormat != nil && strings.TrimSpace(*req.DateFormat) != "" {
-			df = strings.TrimSpace(*req.DateFormat)
-		}
-		if _, err := h.db.ExecContext(r.Context(), `
-			INSERT OR IGNORE INTO staff (id, server_id, email, username, role_id, language, date_format, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			httpx.NewID(), srv.ID, normEmail, uname, role.SuperAdminRoleID, lang, df, now, now,
-		); err != nil {
-			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update profile")
-			return
-		}
-		h.getCurrentUser(w, r)
-		return
-	}
-
+	h.ensureStaffRowForUser(r.Context(), srv, emailAddr)
 	if req.Username != nil {
 		if _, err := h.db.ExecContext(r.Context(), `UPDATE staff SET username = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
 			strings.TrimSpace(*req.Username), now, srv.ID, normEmail); err != nil {
@@ -994,4 +1190,20 @@ func (h *Handler) webauthnLoginVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, httpx.CreateSessionCookie(h.cfg, sess.ID))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "email": matchedEmail})
+}
+
+// presence is safe on the login screen and avoids opening a disabled WebSocket.
+func (h *Handler) presence(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if httpx.GetSession(r) == nil {
+		httpx.WriteJSON(w, 200, map[string]bool{"authenticated": false})
+		return
+	}
+	srv := httpx.GetServer(r)
+	var last, online, permissions, types int64
+	if err := h.db.QueryRowContext(r.Context(), `SELECT coalesce(last_activity_at,0),coalesce(online_player_count,0),coalesce(staff_permissions_updated_at,0),coalesce(punishment_types_updated_at,0) FROM servers WHERE id=?`, srv.ID).Scan(&last, &online, &permissions, &types); err != nil {
+		httpx.WriteError(w, r, 503, "Unable to read server activity")
+		return
+	}
+	httpx.WriteJSON(w, 200, map[string]any{"authenticated": true, "realtime": h.cfg.RealtimeEnabled, "lastSync": last, "online": online, "permissionsVersion": permissions, "typesVersion": types, "now": httpx.NowMs()})
 }

@@ -106,12 +106,15 @@ type punishmentModification struct {
 
 type punishmentDataJSON struct {
 	TypeOrdinal         *int                     `json:"typeOrdinal"`
+	AltTypeOrdinal      *int                     `json:"_typeOrdinal"`
 	Started             *int64                   `json:"started"`
+	AltStarted          *int64                   `json:"_started"`
 	Status              string                   `json:"status"`
 	EnforcementCategory string                   `json:"enforcementCategory"`
 	Duration            *int64                   `json:"duration"`
 	Reason              string                   `json:"reason"`
 	Modifications       []punishmentModification `json:"modifications"`
+	AltModifications    []punishmentModification `json:"_modifications"`
 }
 
 type parsedPunishment struct {
@@ -139,6 +142,15 @@ func parsePunishment(
 	if strings.TrimSpace(dataJSON) != "" && dataJSON != "{}" {
 		_ = json.Unmarshal([]byte(dataJSON), &data)
 	}
+	if data.TypeOrdinal == nil && data.AltTypeOrdinal != nil {
+		data.TypeOrdinal = data.AltTypeOrdinal
+	}
+	if data.Started == nil && data.AltStarted != nil {
+		data.Started = data.AltStarted
+	}
+	if len(data.Modifications) == 0 && len(data.AltModifications) > 0 {
+		data.Modifications = data.AltModifications
+	}
 
 	var expPtr *int64
 	if expiresAt.Valid {
@@ -160,7 +172,7 @@ func parsePunishment(
 	if !isPardoned {
 		for _, m := range data.Modifications {
 			switch strings.ToUpper(m.Type) {
-			case "MANUAL_PARDON", "APPEAL_ACCEPT", "SYSTEM_PARDON":
+			case "MANUAL_PARDON", "APPEAL_ACCEPT", "APPEAL_PARDON", "SYSTEM_PARDON", "PARDON":
 				isPardoned = true
 			}
 		}

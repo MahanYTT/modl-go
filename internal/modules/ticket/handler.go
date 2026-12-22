@@ -5,9 +5,11 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/ai"
 	"modl-go/internal/config"
 	"modl-go/internal/email"
@@ -23,6 +25,7 @@ import (
 type Handler struct {
 	store   *Store
 	service *Service
+	cfg     *config.Config
 	roles   models.PermissionChecker
 	hub     *realtime.Hub
 }
@@ -40,6 +43,7 @@ func NewHandler(
 	return &Handler{
 		store:   store,
 		service: svc,
+		cfg:     cfg,
 		roles:   roles,
 		hub:     hub,
 	}
@@ -56,6 +60,9 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			Modify: "ticket.reply.all",
 		}))
 		r.Get("/", h.getPanelTickets)
+		r.Get("/triage", h.getPanelTicketsTriage)
+		r.Post("/triage/bulk", h.bulkTriagePanelTickets)
+		r.Post("/ai-analyze-batch", h.batchPanelAIAnalysis)
 		r.Get("/counts", h.getPanelTicketCounts)
 		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
 			Rule:   models.RuleRequirePermission,
@@ -84,6 +91,10 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			Modify: "ticket.manage.tags",
 		})).Delete("/{id}/tags/{tag}", h.removePanelTag)
 		r.Post("/{id}/quick-response", h.processQuickResponse)
+		r.Post("/{id}/ai-analyze", h.triggerPanelAIAnalysis)
+		r.Post("/{id}/resolve-report", h.resolvePanelReport)
+		r.Post("/{id}/dismiss-report", h.dismissPanelReport)
+		r.Patch("/{id}/triage", h.patchPanelTicketTriage)
 	})
 
 	r.Route("/ticket-subscriptions", func(r chi.Router) {
@@ -416,6 +427,9 @@ func (h *Handler) removePanelTag(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
 	tag := chi.URLParam(r, "tag")
+	if u, err := url.PathUnescape(tag); err == nil {
+		tag = u
+	}
 	tags, err := h.service.RemoveTag(r.Context(), srv, id, tag)
 	if err != nil {
 		writeServiceErr(w, r, err)
@@ -442,6 +456,9 @@ func (h *Handler) getTicketsByPlayer(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getTicketsByTag(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	tag := chi.URLParam(r, "tag")
+	if u, err := url.PathUnescape(tag); err == nil {
+		tag = u
+	}
 	tickets, err := h.store.FindByTag(r.Context(), srv.ID, tag)
 	if err != nil {
 		writeServiceErr(w, r, err)
@@ -1073,9 +1090,17 @@ func (h *Handler) getTicketsByIdsV1(w http.ResponseWriter, r *http.Request) {
 
 // --- Minecraft Tickets V3 (Protobuf) ---
 
-func mcProtoToJSONReq(req *modlv1.MinecraftCreateTicketRequest) MinecraftCreateTicketRequestJSON {
+func (h *Handler) publicTicketURL(srv *models.Server, ticketID string) *string {
+	if srv == nil || strings.TrimSpace(ticketID) == "" {
+		return nil
+	}
+	u := httpx.PanelOrigin(srv, h.cfg) + "/ticket/" + url.PathEscape(ticketID)
+	return &u
+}
+
+func mcProtoV3ToJSONReq(req *modlv3.MinecraftCreateTicketRequest) MinecraftCreateTicketRequestJSON {
 	return MinecraftCreateTicketRequestJSON{
-		CreatorUUID:        req.CreatorUuid,
+		CreatorUUID:        req.GetCreatorUuid(),
 		CreatorName:        req.GetCreatorName(),
 		Type:               req.Type,
 		Subject:            req.GetSubject(),
@@ -1087,46 +1112,49 @@ func mcProtoToJSONReq(req *modlv1.MinecraftCreateTicketRequest) MinecraftCreateT
 		Priority:           req.GetPriority(),
 		CreatedServer:      req.GetCreatedServer(),
 		ReplayURL:          req.GetReplayUrl(),
+		AutomatedSource:    req.GetAutomatedSource(),
 	}
 }
 
 func (h *Handler) createMinecraftTicketV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	var req modlv1.MinecraftCreateTicketRequest
+	var req modlv3.MinecraftCreateTicketRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	t, err := h.service.CreateMinecraftTicket(r.Context(), srv, mcProtoToJSONReq(&req), false)
+	t, err := h.service.CreateMinecraftTicket(r.Context(), srv, mcProtoV3ToJSONReq(&req), false)
 	if err != nil {
 		writeServiceErr(w, r, err)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftCreateTicketResponse{
-		Status:   200,
-		Success:  true,
-		TicketId: t.ID,
-		Message:  "Ticket created successfully",
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftCreateTicketResponse{
+		Status:    200,
+		Success:   true,
+		TicketId:  t.ID,
+		Message:   "Ticket created successfully",
+		PublicUrl: h.publicTicketURL(srv, t.ID),
 	})
 }
 
 func (h *Handler) createUnfinishedMinecraftTicketV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	var req modlv1.MinecraftCreateTicketRequest
+	var req modlv3.MinecraftCreateTicketRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	t, err := h.service.CreateMinecraftTicket(r.Context(), srv, mcProtoToJSONReq(&req), true)
+	t, err := h.service.CreateMinecraftTicket(r.Context(), srv, mcProtoV3ToJSONReq(&req), true)
 	if err != nil {
 		writeServiceErr(w, r, err)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftCreateTicketResponse{
-		Status:   200,
-		Success:  true,
-		TicketId: t.ID,
-		Message:  "Ticket draft created - complete the form on the panel",
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftCreateTicketResponse{
+		Status:    200,
+		Success:   true,
+		TicketId:  t.ID,
+		Message:   "Ticket draft created - complete the form on the panel",
+		PublicUrl: h.publicTicketURL(srv, t.ID),
 	})
 }
 
@@ -1232,7 +1260,7 @@ func (h *Handler) getPlayerTicketsV3(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) claimMinecraftTicketV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
-	var req modlv1.MinecraftClaimTicketRequest
+	var req modlv3.MinecraftClaimTicketRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -1242,12 +1270,13 @@ func (h *Handler) claimMinecraftTicketV3(w http.ResponseWriter, r *http.Request)
 		writeServiceErr(w, r, err)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.ClaimTicketResponse{
-		Status:   200,
-		Success:  true,
-		Message:  "Ticket successfully linked to your account",
-		TicketId: t.ID,
-		Subject:  t.Subject,
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.ClaimTicketResponse{
+		Status:    200,
+		Success:   true,
+		Message:   "Ticket successfully linked to your account",
+		TicketId:  t.ID,
+		Subject:   t.Subject,
+		PublicUrl: h.publicTicketURL(srv, t.ID),
 	})
 }
 
@@ -1507,17 +1536,21 @@ func (h *Handler) assignMinecraftReportV3(w http.ResponseWriter, r *http.Request
 func (h *Handler) dismissMinecraftReportV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
-	var req modlv1.DismissReportRequest
+	var req modlv3.DismissReportRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.service.DismissReport(r.Context(), srv, id, req.DismissedBy, req.GetReason())
+	dismissedBy := strings.TrimSpace(req.DismissedBy)
+	if dismissedBy == "" && req.Console {
+		dismissedBy = "Console"
+	}
+	_, err := h.service.DismissReport(r.Context(), srv, id, dismissedBy, req.GetReason())
 	if err != nil {
 		writeServiceErr(w, r, err)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftReportOperationResponse{
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftReportOperationResponse{
 		Status:  200,
 		Success: true,
 		Message: "Report dismissed",
@@ -1527,17 +1560,21 @@ func (h *Handler) dismissMinecraftReportV3(w http.ResponseWriter, r *http.Reques
 func (h *Handler) resolveMinecraftReportV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
-	var req modlv1.ResolveReportRequest
+	var req modlv3.ResolveReportRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.service.ResolveReport(r.Context(), srv, id, req.ResolvedBy, req.Resolution, req.PunishmentId)
+	resolvedBy := strings.TrimSpace(req.ResolvedBy)
+	if resolvedBy == "" && req.Console {
+		resolvedBy = "Console"
+	}
+	_, err := h.service.ResolveReport(r.Context(), srv, id, resolvedBy, req.Resolution, req.PunishmentId)
 	if err != nil {
 		writeServiceErr(w, r, err)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftReportOperationResponse{
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.MinecraftReportOperationResponse{
 		Status:  200,
 		Success: true,
 		Message: "Report resolved",

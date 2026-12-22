@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	modlv1 "modl-go/gen/modl/v1"
+	modlv3 "modl-go/gen/modlv3/v1"
 	"modl-go/internal/config"
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
@@ -49,8 +50,11 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(httpx.RequirePanelPolicy(h.perms, models.AccessPolicy{Rule: models.RulePlayerAccess}))
 			r.Get("/", h.panelSearchPlayers)
+			r.Get("/directory", h.panelGetPlayersDirectory)
 			r.Post("/", h.panelCreatePlayer)
 			r.Get("/punishments/search", h.panelSearchPunishments)
+			r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
+			r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
 			r.Get("/punishments/{punishmentId}", h.panelGetPunishmentByID)
 			r.Get("/punishments/{punishmentId}/linked-bans", h.panelGetLinkedBans)
 			r.Get("/{uuid}", h.panelGetPlayer)
@@ -60,12 +64,22 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Post("/{uuid}/punishments/{punishmentId}/modifications", h.panelAddModification)
 			r.Get("/{uuid}/punishments/active", h.panelGetActivePunishments)
 			r.Get("/{uuid}/punishments/preview", h.panelPreviewPunishment)
+			r.Get("/{uuid}/review", h.panelReview)
+			r.Get("/{uuid}/replays", h.panelReplays)
 			r.Post("/{uuid}/punishments/{punishmentId}/notes", h.panelAddPunishmentNote)
 			r.Post("/{uuid}/punishments/{punishmentId}/evidence", h.panelAddEvidence)
 			r.Post("/{uuid}/punishments/{punishmentId}/tickets", h.panelModifyPunishmentTickets)
+			r.Get("/{uuid}/logs", h.panelGetPlayerScopedLogs)
 			r.Get("/{uuid}/linked", h.panelGetLinkedAccounts)
 			r.Post("/{uuid}/find-linked", h.panelFindAndLinkAccounts)
 		})
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(httpx.RequirePanelPolicy(h.perms, models.AccessPolicy{Rule: models.RulePlayerAccess}))
+		r.Get("/punishments/ledger", h.panelGetPunishmentsLedger)
+		r.Post("/punishments/ledger/bulk", h.panelBulkModifyPunishments)
+		r.Get("/replays", h.panelReplays)
+		r.Get("/replays/{id}", h.panelReplays)
 	})
 }
 
@@ -97,7 +111,9 @@ func (h *Handler) RegisterMinecraftV1Routes(r chi.Router) {
 		r.Get("/{uuid}/reports", h.mcGetPlayerReportsV1)
 		r.Get("/{uuid}/chat-logs", h.mcGetChatLogsV1)
 		r.Get("/{uuid}/command-logs", h.mcGetCommandLogsV1)
+		r.Get("/{uuid}/standing", h.mcGetStandingV1)
 	})
+	r.Get("/status", h.mcStatusGetV1)
 	r.Route("/punishments", func(r chi.Router) {
 		r.Post("/create", h.mcCreatePunishmentV1)
 		r.Post("/dynamic", h.mcCreatePunishmentDynamicV1)
@@ -118,6 +134,7 @@ func (h *Handler) RegisterMinecraftV1Routes(r chi.Router) {
 }
 
 func (h *Handler) RegisterMinecraftV2Routes(r chi.Router) {
+	r.Get("/compatibility", h.mcCompatibilityV2)
 	r.Post("/startup", h.mcStartupV2)
 	r.Post("/players/sync", h.mcSyncV2)
 }
@@ -125,6 +142,8 @@ func (h *Handler) RegisterMinecraftV2Routes(r chi.Router) {
 func (h *Handler) RegisterMinecraftV3Routes(r chi.Router) {
 	r.Route("/players", func(r chi.Router) {
 		r.Post("/login", h.mcLoginV3)
+		r.Post("/login-check", h.mcLoginCheckV3)
+		r.Post("/join", h.mcJoinV3)
 		r.Post("/disconnect", h.mcDisconnectV3)
 		r.Post("/update-server", h.mcUpdateServerV3)
 		r.Post("/submit-ip-info", h.mcSubmitIPInfoV3)
@@ -146,6 +165,7 @@ func (h *Handler) RegisterMinecraftV3Routes(r chi.Router) {
 	})
 	r.Post("/presence", h.mcPresenceV3)
 	r.Post("/logs", h.mcLogsV3)
+	r.Get("/status", h.mcStatusGetV3)
 	r.Post("/status", h.mcStatusV3)
 	r.Route("/punishments", func(r chi.Router) {
 		r.Get("/preview", h.mcPreviewPunishmentV3)
@@ -261,8 +281,8 @@ func (h *Handler) panelAddNote(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
-	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, issuerName, issuerID)
+	actorID, actor := h.panelActor(r)
+	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, actor, actorID)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Player not found")
 		return
@@ -355,6 +375,29 @@ func (h *Handler) panelCreatePunishment(w http.ResponseWriter, r *http.Request) 
 		Reason:            derefStr(req.Reason),
 		Duration:          req.Duration,
 	}
+	if len(req.AttachedTicketIds) > 0 && !h.perms.IsSuperAdmin(srv, email) && !h.perms.HasPermission(r.Context(), srv, h.perms.PanelRoleID(r.Context(), srv, email), "ticket.close.all") {
+		httpx.WriteError(w, r, 403, "Ticket closure permission required")
+		return
+	}
+	// Attribute panel actions to the authenticated session, including embedded evidence.
+	input.IssuerID, input.IssuerName = h.panelActor(r)
+	for i := range input.Evidence {
+		input.Evidence[i].IssuerName = input.IssuerName
+		input.Evidence[i].IssuerID = input.IssuerID
+	}
+	for i := range input.Notes {
+		input.Notes[i].IssuerName = input.IssuerName
+		input.Notes[i].IssuerID = input.IssuerID
+	}
+	for _, key := range []string{PunishmentKeyAIGenerated, PunishmentKeyBanLinkedAccounts, PunishmentKeyLinkedBanID, PunishmentKeyKickSameIP} {
+		delete(input.Data, key)
+	}
+	if ids, ok := input.Data["cascade"].([]any); ok {
+		for _, id := range ids {
+			v, _ := id.(string)
+			input.Cascade = append(input.Cascade, v)
+		}
+	}
 	_, statusCode, msg := h.svc.CreatePunishment(r.Context(), srv, norm, input, false)
 	if statusCode != 200 {
 		httpx.WriteError(w, r, statusCode, msg)
@@ -376,11 +419,15 @@ func (h *Handler) panelAddModification(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
+	if !IsPardonModType(req.Type) && !IsDurationChangeModType(req.Type) {
+		httpx.WriteError(w, r, 400, "Invalid modification")
+		return
+	}
+	actorID, actorName := h.panelActor(r)
 	_, statusCode, msg := h.svc.AddModification(r.Context(), srv, norm, punishmentID, AddModificationInput{
 		Type:              req.Type,
-		IssuerName:        issuerName,
-		IssuerID:          issuerID,
+		IssuerName:        actorName,
+		IssuerID:          actorID,
 		EffectiveDuration: req.EffectiveDuration,
 		Reason:            derefStr(req.Reason),
 		AppealTicketID:    derefStr(req.AppealTicketId),
@@ -475,8 +522,8 @@ func (h *Handler) panelAddPunishmentNote(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
-	res := h.svc.AddPunishmentNote(r.Context(), srv, norm, pid, req.Text, issuerName, issuerID)
+	actorID, actor := h.panelActor(r)
+	res := h.svc.AddPunishmentNote(r.Context(), srv, norm, pid, req.Text, actor, actorID)
 	if res.HTTPStatus != 200 {
 		httpx.WriteError(w, r, res.HTTPStatus, res.Message)
 		return
@@ -497,12 +544,16 @@ func (h *Handler) panelAddEvidence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
+	if strings.TrimSpace(req.GetText()) == "" && strings.TrimSpace(req.GetUrl()) == "" {
+		httpx.WriteError(w, r, 400, "Enter a note or evidence URL")
+		return
+	}
+	actorID, actor := h.panelActor(r)
 	res := h.svc.AddPunishmentEvidence(r.Context(), srv, norm, pid, AddEvidenceInput{
 		Text:       derefStr(req.Text),
 		Type:       req.Type,
-		IssuerName: issuerName,
-		IssuerID:   issuerID,
+		IssuerName: actor,
+		IssuerID:   actorID,
 		URL:        derefStr(req.Url),
 		FileName:   derefStr(req.FileName),
 		FileType:   derefStr(req.FileType),
@@ -528,13 +579,18 @@ func (h *Handler) panelModifyPunishmentTickets(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
+	actorID, actor := h.panelActor(r)
+	email := httpx.GetSessionEmail(r)
+	if req.ModifyAssociatedTickets && !h.perms.IsSuperAdmin(srv, email) && !h.perms.HasPermission(r.Context(), srv, h.perms.PanelRoleID(r.Context(), srv, email), "ticket.close.all") {
+		httpx.WriteError(w, r, 403, "Ticket closure permission required")
+		return
+	}
 	res := h.svc.ModifyPunishmentTickets(r.Context(), srv, norm, pid, ModifyTicketsInput{
 		AddTicketIds:            req.AddTicketIds,
 		RemoveTicketIds:         req.RemoveTicketIds,
 		ModifyAssociatedTickets: req.ModifyAssociatedTickets,
-		IssuerName:              issuerName,
-		IssuerID:                issuerID,
+		IssuerName:              actor,
+		IssuerID:                actorID,
 	})
 	if res.HTTPStatus != 200 {
 		httpx.WriteError(w, r, res.HTTPStatus, res.Message)
@@ -1114,12 +1170,12 @@ func (h *Handler) mcGetCommandLogsV1(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) mcSyncV1(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	var req struct {
-		LastSyncTimestamp string                 `json:"lastSyncTimestamp"`
+		LastSyncTimestamp string                  `json:"lastSyncTimestamp"`
 		OnlinePlayers     []SyncOnlinePlayerInput `json:"onlinePlayers"`
-		ServerStatus      *SyncServerStatusInput `json:"serverStatus"`
-		ServerName        string                 `json:"serverName"`
-		ChatLogs          []SyncChatLogInput     `json:"chatLogs"`
-		CommandLogs       []SyncCommandLogInput  `json:"commandLogs"`
+		ServerStatus      *SyncServerStatusInput  `json:"serverStatus"`
+		ServerName        string                  `json:"serverName"`
+		ChatLogs          []SyncChatLogInput      `json:"chatLogs"`
+		CommandLogs       []SyncCommandLogInput   `json:"commandLogs"`
 	}
 	if err := httpx.ReadJSON(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
@@ -1166,6 +1222,9 @@ func (h *Handler) mcStartupV2(w http.ResponseWriter, r *http.Request) {
 	if err := httpx.ReadJSON(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
 		return
+	}
+	if req.PluginVersion == "" {
+		req.PluginVersion = strings.TrimSpace(r.Header.Get(httpx.HeaderPluginVersion))
 	}
 	res := h.svc.HandleStartup(r.Context(), srv, req.ServerVersion, req.PlatformType, req.PluginVersion, req.MaxPlayers, req.ServerName, httpx.GetClientIP(r))
 	httpx.WriteJSON(w, http.StatusOK, res)
@@ -1474,6 +1533,16 @@ func (h *Handler) mcLoginV3(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) mcDisconnectV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	if httpx.IsV3Plugin(r) {
+		var req modlv3.PlayerDisconnectRequest
+		if err := httpx.ReadProto(r, &req); err != nil {
+			httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+		_ = h.store.MarkDisconnectedAt(r.Context(), srv.ID, req.MinecraftUuid, req.GetSessionStartedAt())
+		httpx.WriteProto(w, r, http.StatusOK, &modlv3.SimpleResponse{Success: true})
+		return
+	}
 	var req modlv1.PlayerDisconnectRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -1507,6 +1576,33 @@ func (h *Handler) mcSubmitIPInfoV3(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) mcGetOnlinePlayersV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+	if httpx.IsV3Plugin(r) || cursor != "" || r.URL.Query().Get("limit") != "" {
+		limit := httpx.QueryInt(r, "limit", 200, 1, 500)
+		players, nextCursor, _ := h.store.FindOnlinePlayersCursor(r.Context(), srv.ID, cursor, limit)
+		pb := &modlv3.OnlinePlayersResponse{
+			Status:  200,
+			Players: make([]*modlv3.OnlinePlayersResponse_OnlinePlayer, 0, len(players)),
+		}
+		if nextCursor != "" {
+			pb.NextCursor = &nextCursor
+		}
+		for _, pl := range players {
+			var joinedAt string
+			if ll := pl.LastLoginMs(); ll != nil {
+				joinedAt = epochISO(*ll)
+			}
+			ptMs := pl.TotalPlaytimeSeconds() * 1000
+			pb.Players = append(pb.Players, &modlv3.OnlinePlayersResponse_OnlinePlayer{
+				Uuid:            pl.MinecraftUUID,
+				Username:        pl.LatestUsername(),
+				JoinedAt:        joinedAt,
+				TotalPlaytimeMs: &ptMs,
+			})
+		}
+		httpx.WriteProto(w, r, http.StatusOK, pb)
+		return
+	}
 	players, _ := h.store.FindOnlinePlayers(r.Context(), srv.ID, 500)
 	pb := &modlv1.OnlinePlayersResponse{
 		Status:  200,
@@ -1687,21 +1783,31 @@ func (h *Handler) mcCreateNoteV3(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid UUID")
 		return
 	}
-	var req modlv1.CreatePlayerNoteRequest
+	var req modlv3.CreatePlayerNoteRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, derefStr(req.IssuerName), derefStr(req.IssuerId))
+	if strings.TrimSpace(req.Text) == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "text is required")
+		return
+	}
+	issuerName := strings.TrimSpace(req.GetIssuerName())
+	issuerID := strings.TrimSpace(req.GetIssuerId())
+	if req.Console && issuerName == "" {
+		issuerName = "Console"
+	}
+	kind := fromNoteKindV3(req.Kind)
+	_, err := h.store.AddPlayerNoteWithKind(r.Context(), srv.ID, norm, req.Text, issuerName, issuerID, kind)
 	if errors.Is(err, ErrNotFound) {
-		httpx.WriteProto(w, r, http.StatusNotFound, &modlv1.PlayerNoteCreateResponse{Status: 404, Success: false, Message: "Player not found"})
+		httpx.WriteProto(w, r, http.StatusNotFound, &modlv3.PlayerNoteCreateResponse{Status: 404, Success: false, Message: "Player not found"})
 		return
 	}
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to create note")
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PlayerNoteCreateResponse{Status: 200, Success: true, Message: "Note added"})
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.PlayerNoteCreateResponse{Status: 200, Success: true, Message: "Note added"})
 }
 
 func (h *Handler) mcGetLinkedAccountsV3(w http.ResponseWriter, r *http.Request) {
@@ -1787,6 +1893,29 @@ func (h *Handler) mcGetPlayerNotesV3(w http.ResponseWriter, r *http.Request) {
 	page := httpx.QueryInt(r, "page", 1, 1, 10000)
 	limit := httpx.QueryInt(r, "limit", 7, 1, 100)
 	resolved := h.store.ResolveIssuerNames(r.Context(), srv.ID, collectIssuerIDsForPlayers([]*Player{pl}))
+	if httpx.IsV3Plugin(r) {
+		notes := make([]*modlv3.NoteEntry, 0, len(pl.Notes))
+		for i := len(pl.Notes) - 1; i >= 0; i-- {
+			n := pl.Notes[i]
+			notes = append(notes, &modlv3.NoteEntry{
+				Id:         n.ID,
+				Text:       n.Text,
+				Date:       epochISO(n.DateMs),
+				IssuerName: resolveIssuer(n.IssuerID, n.IssuerName, resolved),
+				IssuerId:   n.IssuerID,
+				Kind:       toNoteKindV3(n.Kind),
+			})
+		}
+		paged, total, hasMore := paginateSlice(notes, page, limit)
+		httpx.WriteProto(w, r, http.StatusOK, &modlv3.PaginatedNotesResponse{
+			Status:     200,
+			Notes:      paged,
+			TotalCount: int32(total),
+			Page:       int32(page),
+			HasMore:    hasMore,
+		})
+		return
+	}
 	notes := make([]*modlv1.NoteEntry, 0, len(pl.Notes))
 	for i := len(pl.Notes) - 1; i >= 0; i-- {
 		n := pl.Notes[i]
@@ -1897,6 +2026,10 @@ func (h *Handler) mcSyncV3(w http.ResponseWriter, r *http.Request) {
 		syncServerStatusFromProto(req.ServerStatus),
 		httpx.GetClientIP(r), false,
 	)
+	if httpx.IsV3Plugin(r) {
+		httpx.WriteProto(w, r, http.StatusOK, toSyncResponseV3Proto(res, panelURLForServer(srv, h.cfg)))
+		return
+	}
 	httpx.WriteProto(w, r, http.StatusOK, toSyncResponseProto(res))
 }
 
@@ -1982,6 +2115,13 @@ func (h *Handler) mcGetPunishmentByIDV3(w http.ResponseWriter, r *http.Request) 
 	typesByOrd := indexTypesByOrdinal(h.store.GetPunishmentTypes(r.Context(), srv.ID))
 	resolved := h.store.ResolveIssuerNames(r.Context(), srv.ID, collectIssuerIDs(pun))
 	view := h.svc.ToPunishmentView(pun, typesByOrd, resolved, pl)
+	if httpx.IsV3Plugin(r) {
+		httpx.WriteProto(w, r, http.StatusOK, &modlv3.PunishmentDetailResponse{
+			Status:     200,
+			Punishment: toPunishmentDetailEntryV3Proto(view, h.svc.IsPunishmentActive(pun), h.svc.GetEffectiveExpiry(pun)),
+		})
+		return
+	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PunishmentDetailResponse{
 		Status:     200,
 		Punishment: toPunishmentDetailEntryProto(view),
@@ -1990,7 +2130,7 @@ func (h *Handler) mcGetPunishmentByIDV3(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) mcCreatePunishmentDynamicV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	var req modlv1.CreatePunishmentRequest
+	var req modlv3.CreatePunishmentRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -2000,12 +2140,12 @@ func (h *Handler) mcCreatePunishmentDynamicV3(w http.ResponseWriter, r *http.Req
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid target UUID")
 		return
 	}
-	pid, code, msg := h.svc.CreatePunishment(r.Context(), srv, targetUUID, fromCreatePunishmentProto(&req), true)
+	pid, code, msg := h.svc.CreatePunishment(r.Context(), srv, targetUUID, fromCreatePunishmentV3Proto(&req), true)
 	if code != 200 {
 		httpx.WriteError(w, r, code, msg)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PunishmentCreateResponse{
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.PunishmentCreateResponse{
 		Status:       200,
 		Message:      "Punishment created",
 		PunishmentId: pid,
@@ -2014,7 +2154,7 @@ func (h *Handler) mcCreatePunishmentDynamicV3(w http.ResponseWriter, r *http.Req
 
 func (h *Handler) mcCreatePunishmentV3(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	var req modlv1.CreatePunishmentRequest
+	var req modlv3.CreatePunishmentRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -2024,12 +2164,12 @@ func (h *Handler) mcCreatePunishmentV3(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid target UUID")
 		return
 	}
-	_, code, msg := h.svc.CreatePunishment(r.Context(), srv, targetUUID, fromCreatePunishmentProto(&req), true)
+	_, code, msg := h.svc.CreatePunishment(r.Context(), srv, targetUUID, fromCreatePunishmentV3Proto(&req), true)
 	if code != 200 {
 		httpx.WriteError(w, r, code, msg)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, &modlv1.SimpleResponse{Success: true})
+	httpx.WriteProto(w, r, http.StatusOK, &modlv3.SimpleResponse{Success: true})
 }
 
 func (h *Handler) mcAcknowledgePunishmentV3(w http.ResponseWriter, r *http.Request) {
@@ -2280,6 +2420,36 @@ func parseMinecraftCreatePunishmentJSON(r *http.Request) (*parsedMCCreatePunishm
 			Duration:          raw.Duration,
 		},
 	}, nil
+}
+
+func fromCreatePunishmentV3Proto(req *modlv3.CreatePunishmentRequest) CreatePunishmentInput {
+	issuerName := derefStr(req.IssuerName)
+	issuerID := derefStr(req.IssuerId)
+	if req.Console && strings.TrimSpace(issuerName) == "" {
+		issuerName = "Console"
+	}
+	notes := make([]CreateNoteInput, 0, len(req.Notes))
+	for _, n := range req.Notes {
+		if strings.TrimSpace(n) != "" {
+			notes = append(notes, CreateNoteInput{
+				Text:       n,
+				IssuerName: issuerName,
+				IssuerID:   issuerID,
+			})
+		}
+	}
+	return CreatePunishmentInput{
+		IssuerName:        issuerName,
+		IssuerID:          issuerID,
+		TypeOrdinal:       int(req.TypeOrdinal),
+		Notes:             notes,
+		AttachedTicketIds: req.AttachedTicketIds,
+		Severity:          derefStr(req.Severity),
+		Status:            derefStr(req.Status),
+		Data:              structToMap(req.Data),
+		Reason:            derefStr(req.Reason),
+		Duration:          req.Duration,
+	}
 }
 
 func fromCreatePunishmentProto(req *modlv1.CreatePunishmentRequest) CreatePunishmentInput {

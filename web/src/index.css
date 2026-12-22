@@ -1,0 +1,466 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #0c0f14;
+  --stage: #0e1118;
+  --surface: #12161f;
+  --surface-elevated: #161b26;
+  --glass-border: rgba(255, 255, 255, 0.075);
+  --glass-border-strong: rgba(255, 255, 255, 0.14);
+  --ink: #f4f5f7;
+  --ink-body: #e6e9ef;
+  --ink-secondary: #98a0b3;
+  --ink-muted: #636b7d;
+  --emerald: #22c55e;
+  --crimson: #ef4444;
+  --amber: #f59e0b;
+  --indigo: #4f46e5;
+  --blue: #2563eb;
+  --ease-craft: cubic-bezier(0.22, 1, 0.36, 1);
+  --focus-ring-indigo: 0 0 0 2px rgba(9, 11, 16, 0.92), 0 0 0 4px rgba(99, 102, 241, 0.42);
+  color-scheme: dark;
+}
+
+/* CRITICAL: Keep base resets inside @layer base so Tailwind v4 @layer utilities (border-transparent, etc.) always win */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    box-sizing: border-box;
+    border-color: var(--glass-border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--canvas);
+    color: var(--ink-body);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-optical-sizing: auto;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    letter-spacing: -0.014em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  textarea {
+    resize: none;
+  }
+}
+
+.font-mono,
+code,
+pre,
+kbd {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   CANDEL + LINER SPATIAL ARCHITECTURE ("GLASS, NOT BOXES")
+   ============================================================================ */
+.workstation-mesh {
+  background-color: var(--canvas);
+  background-image:
+    linear-gradient(to bottom, rgba(121, 104, 255, 0.045) 0%, rgba(79, 70, 229, 0.018) 220px, transparent 420px),
+    radial-gradient(ellipse 75% 40% at 50% -10%, rgba(139, 120, 255, 0.12), transparent 70%);
+}
+
+/* Tier 1: Calm Top-Level Workspace Stage / Pane (Optical 1px ring + top catchlight, zero muddy shadow) */
+.glass-surface {
+  background: rgba(18, 22, 31, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.055);
+}
+
+/* Tier 2: Quiet Borderless Recessed Well (for grouping inside a pane without nested borders) */
+.glass-well {
+  background: rgba(255, 255, 255, 0.026);
+  border: 0;
+}
+
+/* Candel 1px Hairline Matrix (eliminates double borders & outer gutters across KPI / stat cells) */
+.hairline-matrix {
+  background-color: rgba(255, 255, 255, 0.065);
+  gap: 1px;
+}
+
+.hairline-cell {
+  background-color: #12161f;
+}
+
+/* Tier 3: Floating Overlays (Modals, Drawers, Cmd+K, GlassSelect Popovers) */
+.glass-surface-elevated {
+  background: rgba(17, 21, 30, 0.91);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
+    0 24px 64px -12px rgba(0, 0, 0, 0.78),
+    0 4px 16px -2px rgba(0, 0, 0, 0.45);
+}
+
+.glass-floating {
+  background: rgba(16, 20, 29, 0.93);
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.105);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.09),
+    0 18px 44px -10px rgba(0, 0, 0, 0.8),
+    0 4px 12px -2px rgba(0, 0, 0, 0.48);
+}
+
+/* Inputs & Interactive Form Controls */
+.glass-input,
+.glass-control {
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  transition:
+    background-color 0.16s var(--ease-craft),
+    border-color 0.16s var(--ease-craft),
+    box-shadow 0.16s var(--ease-craft),
+    color 0.16s ease;
+}
+
+.glass-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.glass-control:hover:not(:disabled):not([data-disabled="true"]),
+.glass-input:hover:not(:disabled):not(:focus) {
+  background: rgba(255, 255, 255, 0.048);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.glass-input:focus,
+.glass-control:focus-visible,
+.glass-control[data-open="true"] {
+  outline: none;
+  background: rgba(255, 255, 255, 0.052);
+  border-color: rgba(99, 102, 241, 0.52);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 0 0 3px rgba(79, 70, 229, 0.15);
+}
+
+/* ============================================================================
+   REFERENCE A: CANDEL V3 SIGNATURE PILL BUTTONS (ZERO-BLEED CURSOR LIQUID FILL)
+   ============================================================================ */
+.candel-btn {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: none;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1;
+  user-select: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    transform 0.14s var(--ease-craft),
+    color 0.24s var(--ease-craft),
+    box-shadow 0.24s var(--ease-craft);
+}
+
+.candel-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring-indigo);
+}
+
+.candel-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.candel-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Fill to the corner farthest from the entry or exit point. */
+.candel-btn::before {
+  content: "";
+  position: absolute;
+  left: var(--x, 50%);
+  top: var(--y, 50%);
+  width: var(--diameter, 230%);
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background: var(--btn-fill, #4f46e5);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 0;
+  pointer-events: none;
+
+}
+
+/* Optical inset 1px outline + top specular rim (zero border-bleed seam!) */
+.candel-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px var(--btn-ring, rgba(255, 255, 255, 0.10)),
+    inset 0 1px 0 0 var(--btn-specular, rgba(255, 255, 255, 0.08));
+  z-index: 2;
+  pointer-events: none;
+  transition: box-shadow 0.24s var(--ease-craft);
+}
+
+.candel-btn:hover:not(:disabled)::before {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* Primary: Crisp Alabaster White -> Electric Indigo radial fill (exact Candel dark-mode hero) */
+.candel-btn-primary {
+  background-color: #f4f5f7;
+  color: #090d16;
+  --btn-fill: #4f46e5;
+  --btn-ring: rgba(255, 255, 255, 0.92);
+  --btn-specular: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.45);
+}
+.candel-btn-primary:hover:not(:disabled) {
+  color: #ffffff;
+  --btn-ring: #6366f1;
+  --btn-specular: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 6px 22px -4px rgba(79, 70, 229, 0.55);
+}
+
+/* Indigo: Electric Indigo -> Crisp White inverted radial fill */
+.candel-btn-indigo {
+  background-color: #4f46e5;
+  color: #ffffff;
+  --btn-fill: #f4f5f7;
+  --btn-ring: rgba(129, 140, 248, 0.45);
+  --btn-specular: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 4px 16px -4px rgba(79, 70, 229, 0.45);
+}
+.candel-btn-indigo:hover:not(:disabled) {
+  color: #090d16;
+  --btn-ring: #ffffff;
+  --btn-specular: rgba(255, 255, 255, 0.85);
+}
+
+/* Ghost: Whisper-quiet dark frosted glass */
+.candel-btn-ghost {
+  background-color: rgba(255, 255, 255, 0.03);
+  color: #c8ceda;
+  --btn-fill: rgba(255, 255, 255, 0.08);
+  --btn-ring: rgba(255, 255, 255, 0.08);
+  --btn-specular: rgba(255, 255, 255, 0.05);
+}
+.candel-btn-ghost:hover:not(:disabled) {
+  color: #ffffff;
+  --btn-ring: rgba(255, 255, 255, 0.16);
+}
+
+/* Quiet: Borderless at rest, subtle capsule on hover */
+.candel-btn-quiet {
+  background-color: transparent;
+  color: #98a0b3;
+  --btn-fill: rgba(255, 255, 255, 0.065);
+  --btn-ring: transparent;
+  --btn-specular: transparent;
+}
+.candel-btn-quiet:hover:not(:disabled) {
+  color: #f4f5f7;
+}
+
+/* Danger: Restrained crimson tint -> #ef4444 liquid sweep */
+.candel-btn-danger {
+  background-color: rgba(239, 68, 68, 0.075);
+  color: #fca5a5;
+  --btn-fill: #ef4444;
+  --btn-ring: rgba(239, 68, 68, 0.22);
+  --btn-specular: rgba(255, 255, 255, 0.06);
+}
+.candel-btn-danger:hover:not(:disabled) {
+  color: #ffffff;
+  --btn-ring: #f87171;
+  box-shadow: 0 6px 20px -5px rgba(239, 68, 68, 0.5);
+}
+
+/* Success: Restrained emerald tint -> #22c55e liquid sweep */
+.candel-btn-success {
+  background-color: rgba(34, 197, 94, 0.075);
+  color: #86efac;
+  --btn-fill: #22c55e;
+  --btn-ring: rgba(34, 197, 94, 0.22);
+  --btn-specular: rgba(255, 255, 255, 0.06);
+}
+.candel-btn-success:hover:not(:disabled) {
+  color: #04180b;
+  --btn-ring: #4ade80;
+  box-shadow: 0 6px 20px -5px rgba(34, 197, 94, 0.45);
+}
+
+/* Amber: Restrained amber tint -> #f59e0b liquid sweep */
+.candel-btn-amber {
+  background-color: rgba(245, 158, 11, 0.075);
+  color: #fcd34d;
+  --btn-fill: #f59e0b;
+  --btn-ring: rgba(245, 158, 11, 0.22);
+  --btn-specular: rgba(255, 255, 255, 0.06);
+}
+.candel-btn-amber:hover:not(:disabled) {
+  color: #1c1000;
+  --btn-ring: #fbbf24;
+}
+
+/* ============================================================================
+   CALM SPATIAL TRANSITIONS & SCROLLBARS
+   ============================================================================ */
+@keyframes panelFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-panel-in {
+  animation: panelFadeIn 0.18s var(--ease-craft) both;
+}
+
+.animate-slide-in-right {
+  animation: slideInRight 0.24s var(--ease-craft) both;
+}
+
+.animate-popover-in {
+  animation: popoverIn 0.15s var(--ease-craft) both;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+@font-face {
+  font-family: Inter;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
+
+.auth-stage {
+  background:
+    radial-gradient(ellipse at 42% 30%, #6852cc20, transparent 51%),
+    radial-gradient(ellipse at 68% 66%, #be684110, transparent 46%),
+    var(--canvas);
+}
+.auth-stage::before {
+  content: '';
+  position: absolute;
+  width: min(950px, 94vw);
+  aspect-ratio: 2;
+  border-radius: 50%;
+  border: 1px solid #cbbafa12;
+  transform: rotate(-27deg);
+  box-shadow: 0 0 0 85px #aaa4ff02, 0 0 0 86px #aaa4ff07;
+  pointer-events: none;
+}
+main > * { max-width: 1720px; margin-inline: auto; }
+main { scrollbar-gutter: stable; }
+main .glass-surface { min-width: 0; }
+main .hairline-cell { min-width: 0; }
+main .hairline-cell:hover { background-color: #1b2030; }
+main .hairline-cell > div { flex-wrap: wrap; }
+main .hairline-cell > div:nth-child(2) { letter-spacing: -.055em; }
+:is(button,a,[tabindex='0']):focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: -2px;
+}
+[data-overlay]:focus { outline: none; }
+[data-overlay] { overscroll-behavior: contain; }
+[data-leaving] { pointer-events: none; }
+[data-overlay] .overflow-y-auto { overscroll-behavior: contain; }
+.skeleton {
+  background: linear-gradient(100deg, #ffffff08 35%,#ffffff10 48%,#ffffff08 62%) 100% / 240% 100%;
+  animation: shimmer 1.6s ease infinite;
+}
+@keyframes shimmer { to { background-position: -100%; } }
+@media (width < 640px) {
+  [data-overlay] :is(.px-6,.px-5) { padding-inline: 1rem; }
+  [data-overlay] .glass-input { min-width: 0; }
+  main .hairline-cell { padding: .875rem; }
+  main .hairline-cell > div:nth-child(3) { font-size: .64rem; }
+  main .glass-surface { backdrop-filter: none; }
+  .candel-btn { max-width: 100%; }
+  .candel-btn > span { white-space: normal; line-height: 1.1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

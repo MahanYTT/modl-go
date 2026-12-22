@@ -74,7 +74,7 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 	}
 
 	mailer := email.NewSender(cfg)
-	aiClient := ai.NewClient(cfg)
+	aiClient := ai.NewClient(cfg, database)
 
 	roleH := role.NewHandler(database, nil)
 	serverH := server.NewHandler(database, cfg, mailer, roleH)
@@ -90,6 +90,115 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 	playerH := player.NewHandler(database, cfg, hub, roleH)
 	ticketH := ticket.NewHandler(database, cfg, mailer, hub, roleH, aiClient)
 	appealH := appeal.NewHandler(database, cfg, mailer, hub, roleH, ticketH)
+
+	settingsH.SetAIActionExecutor(
+		func(ctx context.Context, srv *models.Server, staffEmail string, in settings.ApplyAIPunishmentInput) (string, error) {
+			t, err := ticketH.Store().FindByID(ctx, srv.ID, in.TicketID)
+			if err != nil {
+				return "", fmt.Errorf("ticket not found")
+			}
+			targetUUID := strings.TrimSpace(t.ReportedPlayerUUID)
+			if targetUUID == "" && strings.TrimSpace(t.ReportedPlayer) != "" {
+				if pl, _ := playerH.Service().Store().FindBestByUsername(ctx, srv.ID, t.ReportedPlayer); pl != nil {
+					targetUUID = pl.MinecraftUUID
+				}
+			}
+			if targetUUID == "" {
+				return "", fmt.Errorf("ticket has no reported player UUID")
+			}
+			if !t.Type.IsReport() || t.Locked || t.Status != ticket.StatusOpen || t.PunishmentID != "" || t.AIAnalysis == nil || t.AIAnalysis.Dismissed || t.AIAnalysis.SuggestedAction == nil || t.AIAnalysis.AnalyzedAtMs <= 0 {
+				return "", fmt.Errorf("report has no pending recommendation")
+			}
+			if in.VerdictAt != 0 && in.VerdictAt != t.AIAnalysis.AnalyzedAtMs {
+				return "", fmt.Errorf("recommendation changed, review the new verdict")
+			}
+			ord := int(t.AIAnalysis.SuggestedAction.PunishmentTypeID)
+			if !ticketH.Service().RecommendationEnabled(ctx, srv.ID, ord) {
+				return "", fmt.Errorf("this recommendation is disabled by AI policy")
+			}
+			if ord < 6 || (in.TypeOrdinal != nil && *in.TypeOrdinal != ord) {
+				return "", fmt.Errorf("invalid recommendation")
+			}
+			if code, msg := playerH.Service().ValidatePunishmentPermission(ctx, srv, staffEmail, ord); code != 200 {
+				return "", fmt.Errorf("%s", msg)
+			}
+			sev := ""
+			if sev == "" && t.AIAnalysis != nil {
+				if t.AIAnalysis.SuggestedAction != nil && t.AIAnalysis.SuggestedAction.Severity != "" {
+					sev = t.AIAnalysis.SuggestedAction.Severity
+				} else {
+					sev = t.AIAnalysis.Severity
+				}
+			}
+			if sev == "" {
+				sev = "regular"
+			}
+			reason := strings.TrimSpace(in.Reason)
+			if reason == "" && t.AIAnalysis != nil && t.AIAnalysis.RecommendedReason != "" {
+				reason = t.AIAnalysis.RecommendedReason
+			}
+			if reason == "" {
+				reason = fmt.Sprintf("Rule violation confirmed via Ticket #%s", t.ID)
+			}
+			issuerName := strings.SplitN(staffEmail, "@", 2)[0]
+			issuerID := ""
+			_ = database.QueryRowContext(ctx, `SELECT id, COALESCE(NULLIF(username,''), ?) FROM staff WHERE server_id = ? AND LOWER(email) = LOWER(?) LIMIT 1`, issuerName, srv.ID, staffEmail).Scan(&issuerID, &issuerName)
+			var evidence []player.CreateEvidenceInput
+			for _, i := range t.AIAnalysis.FlaggedMessageIndices {
+				if i >= 0 && i < len(t.ChatMessages) {
+					m := t.ChatMessages[i]
+					evidence = append(evidence, player.CreateEvidenceInput{Type: "TEXT", Text: fmt.Sprintf("#%s · %s: %s", t.ID, m.Sender, m.Content)})
+				}
+			}
+			resolve := in.ResolveTicket == nil || *in.ResolveTicket
+			_, statusCode, msg := playerH.Service().CreatePunishment(ctx, srv, targetUUID, player.CreatePunishmentInput{
+				IssuerName: issuerName,
+				VerdictAt:  t.AIAnalysis.AnalyzedAtMs, KeepTicketOpen: !resolve, Evidence: evidence,
+				IssuerID:          issuerID,
+				TypeOrdinal:       ord,
+				Severity:          sev,
+				Reason:            reason,
+				AttachedTicketIds: []string{t.ID},
+				Data:              map[string]any{"aiGenerated": true},
+			}, false)
+			if statusCode != 200 {
+				return "", fmt.Errorf("%s", msg)
+			}
+			ticketH.Service().InvalidateTickets(srv.ID, t.ID)
+			if !resolve {
+				return "Recommended punishment issued", nil
+			}
+			if saved, e := ticketH.Store().FindByID(ctx, srv.ID, t.ID); e == nil {
+				if len(saved.Replies) > 0 {
+					ticketH.Service().NotifyTicketReply(ctx, srv, saved, saved.Replies[len(saved.Replies)-1])
+				}
+				ticketH.Service().NotifyTicketClosed(ctx, srv, saved)
+			}
+			return "Recommended punishment issued and report resolved", nil
+		},
+		func(ctx context.Context, srv *models.Server, staffEmail, ticketID string, resolveTicket bool, reason string, verdictAt int64) error {
+			t, err := ticketH.Store().FindByID(ctx, srv.ID, ticketID)
+			if err != nil {
+				return fmt.Errorf("ticket not found")
+			}
+			if t.AIAnalysis == nil || t.Locked || t.AIAnalysis.Dismissed || (verdictAt != 0 && t.AIAnalysis.AnalyzedAtMs != verdictAt) {
+				return fmt.Errorf("no pending verdict")
+			}
+			result, err := database.ExecContext(ctx, `UPDATE tickets SET ai_analysis_json=json_set(ai_analysis_json,'$.dismissed',json('true')),updated_at=? WHERE server_id=? AND id=? AND locked=0 AND status='open' AND json_extract(ai_analysis_json,'$.analyzedAt')=? AND COALESCE(json_extract(ai_analysis_json,'$.dismissed'),0)=0 AND COALESCE(punishment_id,'')=''`, httpx.NowMs(), srv.ID, t.ID, t.AIAnalysis.AnalyzedAtMs)
+			if err != nil {
+				return fmt.Errorf("could not save decision")
+			}
+			if n, _ := result.RowsAffected(); n != 1 {
+				return fmt.Errorf("report changed, refresh before dismissing")
+			}
+			if resolveTicket {
+				_, err = ticketH.Service().DismissReport(ctx, srv, ticketID, staffEmail, reason)
+				return err
+			}
+			ticketH.Service().InvalidateTickets(srv.ID, ticketID)
+			return nil
+		},
+	)
 
 	kbSvc := knowledgebase.NewService(database)
 	kbH := knowledgebase.NewHandler(kbSvc, hub)
@@ -112,6 +221,7 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 		log.Printf("bootstrap warning: %v", err)
 	} else if bootSrv != nil {
 		_, _ = roleH.EnsureDefaultRoles(rootCtx, bootSrv.ID)
+		settingsH.EnsureDefaultPunishmentTypes(rootCtx, bootSrv.ID)
 	}
 
 	apiRouter := buildAPIRouter(
@@ -130,6 +240,7 @@ func buildServerHandler(cfg *config.Config) (http.Handler, func(), error) {
 	root.Use(httpx.CORSMiddleware(cfg))
 
 	// Serve API at both /v1|/v2|/v3 (Minecraft plugin & direct API) and /api/v1|/api/v2|/api/v3 (panel SPA default)
+	root.Get("/auth/link", authH.ServeLoginLinkPage)
 	root.Mount("/api", http.StripPrefix("/api", apiRouter))
 	root.HandleFunc("/v1", apiRouter.ServeHTTP)
 	root.HandleFunc("/v1/*", apiRouter.ServeHTTP)
@@ -281,6 +392,7 @@ func buildAPIRouter(
 	hub *realtime.Hub,
 ) http.Handler {
 	r := chi.NewRouter()
+	r.Use(httpx.MaxBodyBytesMiddleware(16 << 20))
 	r.Use(httpx.OriginCSRFMiddleware(cfg))
 
 	// Never fall through to SPA HTML for unknown API endpoints.
@@ -300,10 +412,13 @@ func buildAPIRouter(
 		r.Use(httpx.ServerHeaderMiddleware(cfg, serverH))
 		r.Use(httpx.SessionAuthMiddleware(cfg, authH))
 
+		r.Use(auditH.RecordPanelWrites)
+
 		r.Route("/auth", func(r chi.Router) {
 			r.Use(httpx.RateLimitMiddleware(cfg.RateLimitEnabled, authLimiter, "auth"))
 			authH.RegisterPanelAuthRoutes(r)
 		})
+		authH.RegisterPanelAccountRoutes(r)
 
 		serverH.RegisterPanelRoutes(r)
 		roleH.RegisterPanelRoutes(r)
@@ -397,7 +512,9 @@ func buildAPIRouter(
 	// Minecraft V1 routes (/v1/minecraft/*)
 	r.Route("/v1/minecraft", func(r chi.Router) {
 		r.Use(httpx.ApiKeyMiddleware(serverH))
+		r.Use(httpx.V3CompatHeadersMiddleware())
 
+		authH.RegisterMinecraftPanelRoutes(r)
 		roleH.RegisterMinecraftV1Routes(r)
 		staffH.RegisterMinecraftV1Routes(r)
 		settingsH.RegisterMinecraftV1Routes(r)
@@ -411,12 +528,14 @@ func buildAPIRouter(
 	// Minecraft V2 routes (/v2/minecraft/*)
 	r.Route("/v2/minecraft", func(r chi.Router) {
 		r.Use(httpx.ApiKeyMiddleware(serverH))
+		r.Use(httpx.V3CompatHeadersMiddleware())
 		playerH.RegisterMinecraftV2Routes(r)
 	})
 
 	// Minecraft V3 Protobuf routes (/v3/minecraft/*)
 	r.Route("/v3/minecraft", func(r chi.Router) {
 		r.Use(httpx.ApiKeyMiddleware(serverH))
+		r.Use(httpx.V3CompatHeadersMiddleware())
 
 		roleH.RegisterMinecraftV3Routes(r)
 		staffH.RegisterMinecraftV3Routes(r)

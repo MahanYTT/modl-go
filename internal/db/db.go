@@ -61,6 +61,10 @@ func Open(dbPath string) (*sql.DB, error) {
 		_ = database.Close()
 		return nil, err
 	}
+	if err := runIdempotentMigrations(database); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("run incremental migrations: %w", err)
+	}
 	return database, nil
 }
 
@@ -87,7 +91,6 @@ func runMigrations(database *sql.DB) error {
 			return fmt.Errorf("begin migration %s: %w", m.name, err)
 		}
 		if _, err := tx.Exec(m.sql); err != nil {
-			// Handle already-existing column gracefully if upgrading an existing DB
 			if !(m.version == 2 && strings.Contains(err.Error(), "duplicate column name")) {
 				_ = tx.Rollback()
 				return fmt.Errorf("run migration %s: %w", m.name, err)
@@ -119,6 +122,8 @@ func CleanupExpired(ctx context.Context, database *sql.DB, nowMs int64) {
 		`DELETE FROM invitations WHERE expires_at < ?`,
 		`DELETE FROM ticket_verifications WHERE expires_at < ?`,
 		`DELETE FROM evidence_upload_tokens WHERE expires_at < ?`,
+		`DELETE FROM minecraft_link_codes WHERE expires_at < ?`,
+		`DELETE FROM panel_login_tokens WHERE expires_at < ?`,
 	}
 	for _, q := range tables {
 		_, _ = database.ExecContext(ctx, q, nowMs)
@@ -197,6 +202,72 @@ func RecordMetricSnapshots(ctx context.Context, database *sql.DB, nowMs int64) {
 	}
 	cutoff := nowMs - 7*24*3600*1000
 	_, _ = database.ExecContext(ctx, `DELETE FROM metric_snapshots WHERE date_ms < ?`, cutoff)
+}
+
+func runIdempotentMigrations(database *sql.DB) error {
+	hasPasswordCol, err := columnExists(database, "staff", "password_hash")
+	if err != nil {
+		return err
+	}
+	if !hasPasswordCol {
+		if _, err := database.Exec(`ALTER TABLE staff ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+	}
+
+	extraDDL := []string{
+		`CREATE INDEX IF NOT EXISTS idx_chat_logs_server_name_ts ON chat_logs(server_id, server_name, timestamp DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_command_logs_server_name_ts ON command_logs(server_id, server_name, timestamp DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_reported_uuid ON tickets(server_id, reported_player_uuid, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS minecraft_link_codes (
+			code_hash TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL,
+			email TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mc_link_codes_server_email ON minecraft_link_codes(server_id, email)`,
+		`CREATE TABLE IF NOT EXISTS panel_login_tokens (
+			token_hash TEXT PRIMARY KEY,
+			server_id TEXT NOT NULL,
+			email TEXT NOT NULL,
+			minecraft_uuid TEXT NOT NULL,
+			expires_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_panel_login_tokens_server ON panel_login_tokens(server_id, expires_at)`,
+	}
+	for _, stmt := range extraDDL {
+		if _, err := database.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func columnExists(database *sql.DB, tableName, colName string) (bool, error) {
+	rows, err := database.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, tableName))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, colName) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func isMemoryURI(p string) bool {
