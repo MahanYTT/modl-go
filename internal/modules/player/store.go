@@ -1985,25 +1985,25 @@ func (s *Store) GetActiveStaffMembers(ctx context.Context, serverID, adminEmail 
 
 func (s *Store) CollectAndClearPending2FA(ctx context.Context, serverID string) []map[string]any {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT assigned_minecraft_uuid FROM staff WHERE server_id = ? AND two_factor_pending_delivery = 1 AND assigned_minecraft_uuid != ''`,
-		serverID,
+		`UPDATE staff SET two_factor_pending_delivery = 0, updated_at = ?
+		 WHERE server_id = ? AND two_factor_pending_delivery = 1 AND assigned_minecraft_uuid != ''
+		 RETURNING assigned_minecraft_uuid, two_factor_session_ip`,
+		httpx.NowMs(), serverID,
 	)
 	if err != nil {
 		return nil
 	}
+	defer rows.Close()
 	var out []map[string]any
 	for rows.Next() {
-		var u string
-		if err := rows.Scan(&u); err == nil && u != "" {
-			out = append(out, map[string]any{"minecraftUuid": u})
+		var u, ip string
+		if err := rows.Scan(&u, &ip); err == nil && u != "" {
+			entry := map[string]any{"minecraftUuid": u}
+			if ip = strings.TrimSpace(ip); ip != "" {
+				entry["ip"] = ip
+			}
+			out = append(out, entry)
 		}
-	}
-	_ = rows.Close()
-	if len(out) > 0 {
-		_, _ = s.db.ExecContext(ctx,
-			`UPDATE staff SET two_factor_pending_delivery = 0, updated_at = ? WHERE server_id = ? AND two_factor_pending_delivery = 1`,
-			httpx.NowMs(), serverID,
-		)
 	}
 	return out
 }

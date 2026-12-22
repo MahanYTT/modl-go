@@ -1144,7 +1144,7 @@ func (h *Handler) generate2FATokenV1(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
 		return
 	}
-	verifyURL := fmt.Sprintf("%s://%s/verify/%s", h.publicScheme(), srv.CustomDomain, tok)
+	verifyURL := fmt.Sprintf("%s/verify/%s", httpx.PanelOrigin(srv, h.cfg), tok)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"token":     tok,
 		"verifyUrl": verifyURL,
@@ -1180,7 +1180,11 @@ func (h *Handler) verify2FAToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.hub != nil && mcUUID != "" {
-		h.hub.PushStaff2FA(srv.ID, []*modlv1.SyncStaff2FaVerification{{MinecraftUuid: mcUUID}})
+		item := &modlv3.SyncStaff2FaVerification{MinecraftUuid: mcUUID}
+		if ip := strings.TrimSpace(tokenIP); ip != "" {
+			item.Ip = &ip
+		}
+		h.hub.PushStaff2FAV3(srv.ID, []*modlv3.SyncStaff2FaVerification{item})
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.Staff2FaVerifyResponse{Status: "verified"})
 }

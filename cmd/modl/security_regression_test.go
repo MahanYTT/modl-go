@@ -202,6 +202,7 @@ func TestSecurityHardeningRegressions(t *testing.T) {
 		Data struct {
 			Staff2faVerifications []struct {
 				MinecraftUUID string `json:"minecraftUuid"`
+				IP            string `json:"ip"`
 			} `json:"staff2faVerifications"`
 		} `json:"data"`
 	}
@@ -216,7 +217,7 @@ func TestSecurityHardeningRegressions(t *testing.T) {
 		t.Fatalf("CRITICAL: unverified 2FA staff UUID was delivered in sync before verification: %+v", srBefore.Data.Staff2faVerifications)
 	}
 
-	// Verify 2FA token -> next sync MUST deliver it once
+	// Verify 2FA token -> next sync MUST deliver it once with the verified IP
 	resp, raw = mustJSONRequest(t, anonClient, http.MethodPost, ts.URL+"/api/v1/public/staff/2fa/verify/"+gen2fa.Token, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("verify 2fa failed %d: %s", resp.StatusCode, string(raw))
@@ -228,8 +229,8 @@ func TestSecurityHardeningRegressions(t *testing.T) {
 	}, map[string]string{"X-API-Key": apiKey})
 	var srAfter syncResp
 	_ = json.Unmarshal(raw, &srAfter)
-	if len(srAfter.Data.Staff2faVerifications) != 1 || srAfter.Data.Staff2faVerifications[0].MinecraftUUID != mcUUID {
-		t.Fatalf("expected verified 2FA staff UUID in sync response, got: %s", string(raw))
+	if len(srAfter.Data.Staff2faVerifications) != 1 || srAfter.Data.Staff2faVerifications[0].MinecraftUUID != mcUUID || srAfter.Data.Staff2faVerifications[0].IP != "203.0.113.10" {
+		t.Fatalf("expected verified 2FA staff UUID with ip=203.0.113.10 in sync response, got: %s", string(raw))
 	}
 
 	// 11. Deleted staff session immediately rejected (F-09)

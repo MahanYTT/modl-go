@@ -743,6 +743,16 @@ func (h *Hub) PushStaff2FA(serverID string, verifications []*modlv1.SyncStaff2Fa
 	})
 }
 
+func (h *Hub) PushStaff2FAV3(serverID string, verifications []*modlv3.SyncStaff2FaVerification) {
+	h.PublishV3(serverID, modlv3.Topic_TOPIC_MINECRAFT_STAFF_2FA, &modlv3.RealtimeEnvelope{
+		Payload: &modlv3.RealtimeEnvelope_Staff_2FaPush{
+			Staff_2FaPush: &modlv3.Staff2FaPushEvent{
+				Verifications: verifications,
+			},
+		},
+	})
+}
+
 func (h *Hub) PushMigrationTask(serverID string, task *modlv1.SyncMigrationTask) {
 	h.Publish(serverID, modlv1.Topic_TOPIC_MINECRAFT_MIGRATION_TASKS, &modlv1.RealtimeEnvelope{
 		Payload: &modlv1.RealtimeEnvelope_MigrationTaskPush{
