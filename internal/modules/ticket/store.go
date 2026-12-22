@@ -140,12 +140,33 @@ func (s *Store) InsertWithUniqueID(ctx context.Context, prefix string, t *Ticket
 		if err == nil {
 			return t, nil
 		}
-		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "constraint") {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "unique constraint failed: tickets.id") {
 			continue
 		}
 		return nil, err
 	}
 	return nil, fmt.Errorf("unable to allocate a unique ticket id after 10 attempts")
+}
+
+func (s *Store) UpdateAIAnalysis(ctx context.Context, serverID, ticketID string, ai *AIAnalysisResult, nowMs int64) error {
+	var aiJSON any
+	if ai != nil {
+		aiJSON = marshalOrDefault(ai, "")
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE tickets SET ai_analysis_json = ?, updated_at = ? WHERE server_id = ? AND id = ?`,
+		aiJSON, nowMs, serverID, ticketID,
+	)
+	return err
+}
+
+func (s *Store) MarkTicketUpdatesRead(ctx context.Context, serverID, staffEmail, ticketID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE ticket_subscription_updates SET is_read = 1 WHERE server_id = ? AND LOWER(staff_email) = LOWER(?) AND ticket_id = ? AND is_read = 0`,
+		serverID, strings.TrimSpace(staffEmail), ticketID,
+	)
+	return err
 }
 
 func (s *Store) insertTicket(ctx context.Context, t *Ticket) error {
@@ -617,14 +638,15 @@ func (s *Store) SearchTickets(ctx context.Context, serverID string, filter Ticke
 }
 
 func (s *Store) CountTickets(ctx context.Context, serverID string, filter TicketSearchFilter) (TicketCounts, error) {
+	filter.Status = ""
 	whereSQL, args := buildSearchClauses(serverID, filter, false)
 	var counts TicketCounts
-	openQ := fmt.Sprintf(`SELECT COUNT(*) FROM tickets WHERE %s AND locked = 0`, whereSQL)
-	if err := s.db.QueryRowContext(ctx, openQ, args...).Scan(&counts.Open); err != nil {
-		return counts, err
-	}
-	closedQ := fmt.Sprintf(`SELECT COUNT(*) FROM tickets WHERE %s AND locked = 1`, whereSQL)
-	if err := s.db.QueryRowContext(ctx, closedQ, args...).Scan(&counts.Closed); err != nil {
+	q := fmt.Sprintf(`
+		SELECT
+			COALESCE(SUM(CASE WHEN locked = 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN locked = 1 THEN 1 ELSE 0 END), 0)
+		FROM tickets WHERE %s`, whereSQL)
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&counts.Open, &counts.Closed); err != nil {
 		return counts, err
 	}
 	return counts, nil
@@ -840,7 +862,7 @@ func (s *Store) MarkAllSubscriptionUpdatesRead(ctx context.Context, serverID, em
 // --- Ticket verifications ---
 
 func (s *Store) UpsertVerification(ctx context.Context, v *TicketVerification) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM ticket_verifications WHERE server_id = ? AND ticket_id = ?`, v.ServerID, v.TicketID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM ticket_verifications WHERE server_id = ? AND ticket_id = ? AND token = ''`, v.ServerID, v.TicketID)
 	if err != nil {
 		return err
 	}
@@ -855,7 +877,21 @@ func (s *Store) FindVerificationBySubject(ctx context.Context, serverID, subject
 	var v TicketVerification
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, server_id, ticket_id, token, code_hash, email, failed_attempts, expires_at
-		FROM ticket_verifications WHERE server_id = ? AND ticket_id = ? LIMIT 1`,
+		FROM ticket_verifications WHERE server_id = ? AND ticket_id = ?
+		ORDER BY CASE WHEN token != '' THEN 0 ELSE 1 END, expires_at DESC LIMIT 1`,
+		serverID, subject).Scan(&v.ID, &v.ServerID, &v.TicketID, &v.Token, &v.CodeHash, &v.Email, &v.FailedAttempts, &v.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &v, err
+}
+
+func (s *Store) FindPendingVerificationBySubject(ctx context.Context, serverID, subject string) (*TicketVerification, error) {
+	var v TicketVerification
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, server_id, ticket_id, token, code_hash, email, failed_attempts, expires_at
+		FROM ticket_verifications WHERE server_id = ? AND ticket_id = ? AND token = ''
+		ORDER BY expires_at DESC LIMIT 1`,
 		serverID, subject).Scan(&v.ID, &v.ServerID, &v.TicketID, &v.Token, &v.CodeHash, &v.Email, &v.FailedAttempts, &v.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -864,12 +900,11 @@ func (s *Store) FindVerificationBySubject(ctx context.Context, serverID, subject
 }
 
 func (s *Store) IncrementVerificationFailure(ctx context.Context, id string) (int, error) {
-	_, err := s.db.ExecContext(ctx, `UPDATE ticket_verifications SET failed_attempts = failed_attempts + 1 WHERE id = ?`, id)
-	if err != nil {
-		return 0, err
-	}
 	var count int
-	err = s.db.QueryRowContext(ctx, `SELECT failed_attempts FROM ticket_verifications WHERE id = ?`, id).Scan(&count)
+	err := s.db.QueryRowContext(ctx,
+		`UPDATE ticket_verifications SET failed_attempts = failed_attempts + 1 WHERE id = ? RETURNING failed_attempts`,
+		id,
+	).Scan(&count)
 	return count, err
 }
 

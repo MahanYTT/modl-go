@@ -44,6 +44,33 @@ type PlayerPunishmentInfo struct {
 	BlockAlts      bool
 }
 
+func (s *Store) FindAllAppeals(ctx context.Context, serverID string) ([]*ticket.Ticket, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id FROM tickets
+		WHERE server_id = ? AND type = 'appeal'
+		ORDER BY created_at DESC LIMIT 200`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return s.ticketStore.FindByIDs(ctx, serverID, ids)
+}
+
 func (s *Store) FindAppealsByPunishmentID(ctx context.Context, serverID, punishmentID string) ([]*ticket.Ticket, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id FROM tickets
@@ -192,10 +219,11 @@ func (s *Store) LinkAppealToPunishment(ctx context.Context, serverID, playerUUID
 
 func (s *Store) RecordAppealRejection(ctx context.Context, serverID, playerUUID, punishmentID, staffName, appealID string) error {
 	var notesJSON, dataJSON string
+	var pardonedInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT notes_json, data_json FROM punishments
+		SELECT notes_json, data_json, pardoned FROM punishments
 		WHERE server_id = ? AND id = ? AND LOWER(player_uuid) = LOWER(?) LIMIT 1`,
-		serverID, punishmentID, ticket.NormalizeUUID(playerUUID)).Scan(&notesJSON, &dataJSON)
+		serverID, punishmentID, ticket.NormalizeUUID(playerUUID)).Scan(&notesJSON, &dataJSON, &pardonedInt)
 	if err != nil {
 		return err
 	}
@@ -219,6 +247,19 @@ func (s *Store) RecordAppealRejection(ctx context.Context, serverID, playerUUID,
 	data["appealTicketId"] = appealID
 
 	nb, _ := json.Marshal(notes)
+	if pardonedInt != 0 {
+		if prevOutcome, _ := data["appealOutcome"].(string); prevOutcome != "" || data["status"] == "Pardoned" || data["status"] == "pardoned" {
+			delete(data, "status")
+			dbBytes, _ := json.Marshal(data)
+			_, err = s.db.ExecContext(ctx, `
+				UPDATE punishments SET
+					pardoned = 0, pardoned_by = '', pardoned_at = NULL, pardon_reason = '',
+					notes_json = ?, data_json = ?, updated_at = ?
+				WHERE server_id = ? AND id = ? AND LOWER(player_uuid) = LOWER(?)`,
+				string(nb), string(dbBytes), now, serverID, punishmentID, ticket.NormalizeUUID(playerUUID))
+			return err
+		}
+	}
 	dbBytes, _ := json.Marshal(data)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE punishments SET notes_json = ?, data_json = ?, updated_at = ?
@@ -228,9 +269,15 @@ func (s *Store) RecordAppealRejection(ctx context.Context, serverID, playerUUID,
 }
 
 func (s *Store) ApplyAppealApproval(ctx context.Context, serverID, playerUUID, punishmentID, staffName, appealID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var notesJSON, dataJSON string
 	var blockAltsInt int
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT notes_json, data_json, block_alts FROM punishments
 		WHERE server_id = ? AND id = ? AND LOWER(player_uuid) = LOWER(?) LIMIT 1`,
 		serverID, punishmentID, ticket.NormalizeUUID(playerUUID)).Scan(&notesJSON, &dataJSON, &blockAltsInt)
@@ -256,10 +303,13 @@ func (s *Store) ApplyAppealApproval(ctx context.Context, serverID, playerUUID, p
 	var mods []any
 	if existing, ok := data["modifications"].([]any); ok {
 		mods = existing
+	} else if legacy, ok := data["_modifications"].([]any); ok {
+		mods = legacy
+		delete(data, "_modifications")
 	}
 	mods = append(mods, map[string]any{
 		"id":             shortID(),
-		"type":           "APPEAL_ACCEPT",
+		"type":           "APPEAL_PARDON",
 		"date":           now,
 		"issuerName":     staffName,
 		"reason":         "Appeal approved",
@@ -268,7 +318,7 @@ func (s *Store) ApplyAppealApproval(ctx context.Context, serverID, playerUUID, p
 	data["modifications"] = mods
 	data["appealOutcome"] = "Approved"
 	data["appealTicketId"] = appealID
-	data["status"] = "Pardoned"
+	data["status"] = "pardoned"
 
 	altBlocking := blockAltsInt != 0
 	if !altBlocking {
@@ -279,23 +329,72 @@ func (s *Store) ApplyAppealApproval(ctx context.Context, serverID, playerUUID, p
 
 	nb, _ := json.Marshal(notes)
 	dbBytes, _ := json.Marshal(data)
-	_, err = s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE punishments SET
 			pardoned = 1, pardoned_by = ?, pardoned_at = ?, pardon_reason = ?,
 			notes_json = ?, data_json = ?, updated_at = ?
 		WHERE server_id = ? AND id = ? AND LOWER(player_uuid) = LOWER(?)`,
 		staffName, now, "Appeal approved", string(nb), string(dbBytes), now,
-		serverID, punishmentID, ticket.NormalizeUUID(playerUUID))
-	if err != nil {
+		serverID, punishmentID, ticket.NormalizeUUID(playerUUID)); err != nil {
 		return err
 	}
 
 	if altBlocking {
-		_, _ = s.db.ExecContext(ctx, `
-			UPDATE punishments SET
-				pardoned = 1, pardoned_by = ?, pardoned_at = ?, pardon_reason = ?, updated_at = ?
+		rows, qErr := tx.QueryContext(ctx, `
+			SELECT id, notes_json, data_json FROM punishments
 			WHERE server_id = ? AND pardoned = 0 AND json_extract(data_json, '$.linkedBanId') = ?`,
-			staffName, now, "Parent punishment appeal approved", now, serverID, punishmentID)
+			serverID, punishmentID)
+		if qErr != nil {
+			return qErr
+		}
+		type linkedRow struct {
+			id, notesJSON, dataJSON string
+		}
+		var linked []linkedRow
+		for rows.Next() {
+			var lr linkedRow
+			if err := rows.Scan(&lr.id, &lr.notesJSON, &lr.dataJSON); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			linked = append(linked, lr)
+		}
+		_ = rows.Close()
+		for _, lr := range linked {
+			var lNotes []map[string]any
+			_ = json.Unmarshal([]byte(lr.notesJSON), &lNotes)
+			lNotes = append(lNotes, map[string]any{
+				"id":         shortID(),
+				"text":       "parent punishment appeal approved (#" + appealID + ")",
+				"date":       now,
+				"issuerName": staffName,
+			})
+			lData := make(map[string]any)
+			_ = json.Unmarshal([]byte(lr.dataJSON), &lData)
+			var lMods []any
+			if ex, ok := lData["modifications"].([]any); ok {
+				lMods = ex
+			}
+			lMods = append(lMods, map[string]any{
+				"id":         shortID(),
+				"type":       "SYSTEM_PARDON",
+				"date":       now,
+				"issuerName": staffName,
+				"reason":     "Parent punishment appeal approved",
+			})
+			lData["modifications"] = lMods
+			lData["status"] = "pardoned"
+			lnb, _ := json.Marshal(lNotes)
+			ldb, _ := json.Marshal(lData)
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE punishments SET
+					pardoned = 1, pardoned_by = ?, pardoned_at = ?, pardon_reason = ?,
+					notes_json = ?, data_json = ?, updated_at = ?
+				WHERE server_id = ? AND id = ?`,
+				staffName, now, "Parent punishment appeal approved", string(lnb), string(ldb), now, serverID, lr.id); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	return tx.Commit()
 }

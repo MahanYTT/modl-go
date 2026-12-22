@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -242,6 +243,12 @@ func (h *Handler) panelAddUsername(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.SimpleResponse{Success: true})
 }
 
+const maxSyncOnlinePlayers = 2000
+
+func (h *Handler) resolvePanelIssuer(r *http.Request, srv *models.Server) (string, string) {
+	return h.store.ResolvePanelActor(r.Context(), srv.ID, srv.AdminEmail, httpx.GetSessionEmail(r))
+}
+
 func (h *Handler) panelAddNote(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	norm, ok := NormalizeUUID(chi.URLParam(r, "uuid"))
@@ -254,7 +261,8 @@ func (h *Handler) panelAddNote(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, derefStr(req.IssuerName), derefStr(req.IssuerId))
+	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
+	_, err := h.store.AddPlayerNote(r.Context(), srv.ID, norm, req.Text, issuerName, issuerID)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Player not found")
 		return
@@ -278,7 +286,12 @@ func (h *Handler) panelAddIP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, err := h.store.AddPlayerIP(r.Context(), srv.ID, norm, req.IpAddress)
+	ipStr := strings.TrimSpace(req.IpAddress)
+	if net.ParseIP(ipStr) == nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid IP address")
+		return
+	}
+	_, err := h.store.AddPlayerIP(r.Context(), srv.ID, norm, ipStr)
 	if errors.Is(err, ErrNotFound) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Player not found")
 		return
@@ -307,20 +320,21 @@ func (h *Handler) panelCreatePunishment(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, r, code, msg)
 		return
 	}
+	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
 	notes := make([]CreateNoteInput, 0, len(req.Notes))
 	for _, n := range req.Notes {
 		notes = append(notes, CreateNoteInput{
 			Text:       n.Text,
-			IssuerName: derefStr(n.IssuerName),
-			IssuerID:   derefStr(n.IssuerId),
+			IssuerName: issuerName,
+			IssuerID:   issuerID,
 		})
 	}
 	evs := make([]CreateEvidenceInput, 0, len(req.Evidence))
 	for _, e := range req.Evidence {
 		evs = append(evs, CreateEvidenceInput{
 			Text:       e.Text,
-			IssuerName: derefStr(e.IssuerName),
-			IssuerID:   derefStr(e.IssuerId),
+			IssuerName: issuerName,
+			IssuerID:   issuerID,
 			Type:       derefStr(e.Type),
 			FileURL:    derefStr(e.FileUrl),
 			FileName:   derefStr(e.FileName),
@@ -329,8 +343,8 @@ func (h *Handler) panelCreatePunishment(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 	input := CreatePunishmentInput{
-		IssuerName:        derefStr(req.IssuerName),
-		IssuerID:          derefStr(req.IssuerId),
+		IssuerName:        issuerName,
+		IssuerID:          issuerID,
 		TypeOrdinal:       int(req.TypeOrdinal),
 		Notes:             notes,
 		Evidence:          evs,
@@ -362,10 +376,11 @@ func (h *Handler) panelAddModification(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
 	_, statusCode, msg := h.svc.AddModification(r.Context(), srv, norm, punishmentID, AddModificationInput{
 		Type:              req.Type,
-		IssuerName:        derefStr(req.IssuerName),
-		IssuerID:          derefStr(req.IssuerId),
+		IssuerName:        issuerName,
+		IssuerID:          issuerID,
 		EffectiveDuration: req.EffectiveDuration,
 		Reason:            derefStr(req.Reason),
 		AppealTicketID:    derefStr(req.AppealTicketId),
@@ -394,7 +409,7 @@ func (h *Handler) panelGetActivePunishments(w http.ResponseWriter, r *http.Reque
 		resolved := h.store.ResolveIssuerNames(r.Context(), srv.ID, collectIssuerIDsForPlayers([]*Player{pl}))
 		for _, p := range pl.Punishments {
 			if h.svc.IsPunishmentActive(p) {
-				items = append(items, toPunishmentResponseProto(h.svc.BuildPunishmentResponseView(r.Context(), srv.ID, p, nil, resolved)))
+				items = append(items, toPunishmentResponseProto(h.svc.BuildPunishmentResponseView(r.Context(), srv.ID, p, pl, resolved)))
 			}
 		}
 	}
@@ -460,7 +475,8 @@ func (h *Handler) panelAddPunishmentNote(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	res := h.svc.AddPunishmentNote(r.Context(), srv, norm, pid, req.Text, derefStr(req.IssuerName), derefStr(req.IssuerId))
+	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
+	res := h.svc.AddPunishmentNote(r.Context(), srv, norm, pid, req.Text, issuerName, issuerID)
 	if res.HTTPStatus != 200 {
 		httpx.WriteError(w, r, res.HTTPStatus, res.Message)
 		return
@@ -481,11 +497,12 @@ func (h *Handler) panelAddEvidence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
 	res := h.svc.AddPunishmentEvidence(r.Context(), srv, norm, pid, AddEvidenceInput{
 		Text:       derefStr(req.Text),
 		Type:       req.Type,
-		IssuerName: derefStr(req.IssuerName),
-		IssuerID:   derefStr(req.IssuerId),
+		IssuerName: issuerName,
+		IssuerID:   issuerID,
 		URL:        derefStr(req.Url),
 		FileName:   derefStr(req.FileName),
 		FileType:   derefStr(req.FileType),
@@ -511,12 +528,13 @@ func (h *Handler) panelModifyPunishmentTickets(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	issuerID, issuerName := h.resolvePanelIssuer(r, srv)
 	res := h.svc.ModifyPunishmentTickets(r.Context(), srv, norm, pid, ModifyTicketsInput{
 		AddTicketIds:            req.AddTicketIds,
 		RemoveTicketIds:         req.RemoveTicketIds,
 		ModifyAssociatedTickets: req.ModifyAssociatedTickets,
-		IssuerName:              req.IssuerName,
-		IssuerID:                req.IssuerId,
+		IssuerName:              issuerName,
+		IssuerID:                issuerID,
 	})
 	if res.HTTPStatus != 200 {
 		httpx.WriteError(w, r, res.HTTPStatus, res.Message)
@@ -579,6 +597,7 @@ func (h *Handler) publicProxyAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=600")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(avatar)
 }
@@ -592,7 +611,7 @@ func (h *Handler) publicGetAppealInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if notStartedMsg != "" {
-		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": notStartedMsg})
+		httpx.WriteError(w, r, http.StatusBadRequest, notStartedMsg)
 		return
 	}
 	httpx.WriteProto(w, r, http.StatusOK, toPublicAppealInfoProto(info))
@@ -1106,6 +1125,10 @@ func (h *Handler) mcSyncV1(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
 		return
 	}
+	if len(req.ChatLogs) > MaxChatBatchEntries || len(req.CommandLogs) > MaxChatBatchEntries || len(req.OnlinePlayers) > maxSyncOnlinePlayers {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Sync batch exceeds maximum allowed size")
+		return
+	}
 	res := h.svc.Sync(r.Context(), srv, req.LastSyncTimestamp, req.OnlinePlayers, req.ServerName, req.ChatLogs, req.CommandLogs, req.ServerStatus, httpx.GetClientIP(r), false)
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
@@ -1121,6 +1144,10 @@ func (h *Handler) mcSyncV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := httpx.ReadJSON(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
+		return
+	}
+	if len(req.ChatLogs) > MaxChatBatchEntries || len(req.CommandLogs) > MaxChatBatchEntries || len(req.OnlinePlayers) > maxSyncOnlinePlayers {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Sync batch exceeds maximum allowed size")
 		return
 	}
 	res := h.svc.Sync(r.Context(), srv, req.LastSyncTimestamp, req.OnlinePlayers, req.ServerName, req.ChatLogs, req.CommandLogs, nil, httpx.GetClientIP(r), true)
@@ -1857,8 +1884,8 @@ func (h *Handler) mcSyncV3(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(req.ChatLogs) > MaxChatBatchEntries || len(req.CommandLogs) > MaxChatBatchEntries {
-		httpx.WriteError(w, r, http.StatusBadRequest, "Log batch exceeds maximum size")
+	if len(req.ChatLogs) > MaxChatBatchEntries || len(req.CommandLogs) > MaxChatBatchEntries || len(req.OnlinePlayers) > maxSyncOnlinePlayers {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Sync batch exceeds maximum size")
 		return
 	}
 	res := h.svc.Sync(
@@ -1878,6 +1905,10 @@ func (h *Handler) mcPresenceV3(w http.ResponseWriter, r *http.Request) {
 	var req modlv1.SyncRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.OnlinePlayers) > maxSyncOnlinePlayers {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Online player batch exceeds maximum size")
 		return
 	}
 	h.svc.ApplyPresence(r.Context(), srv, syncPlayersFromProto(req.OnlinePlayers), derefStr(req.ServerName))
@@ -1964,7 +1995,12 @@ func (h *Handler) mcCreatePunishmentDynamicV3(w http.ResponseWriter, r *http.Req
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	pid, code, msg := h.svc.CreatePunishment(r.Context(), srv, req.TargetUuid, fromCreatePunishmentProto(&req), true)
+	targetUUID, ok := NormalizeUUID(req.TargetUuid)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid target UUID")
+		return
+	}
+	pid, code, msg := h.svc.CreatePunishment(r.Context(), srv, targetUUID, fromCreatePunishmentProto(&req), true)
 	if code != 200 {
 		httpx.WriteError(w, r, code, msg)
 		return
@@ -1983,7 +2019,12 @@ func (h *Handler) mcCreatePunishmentV3(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, code, msg := h.svc.CreatePunishment(r.Context(), srv, req.TargetUuid, fromCreatePunishmentProto(&req), true)
+	targetUUID, ok := NormalizeUUID(req.TargetUuid)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid target UUID")
+		return
+	}
+	_, code, msg := h.svc.CreatePunishment(r.Context(), srv, targetUUID, fromCreatePunishmentProto(&req), true)
 	if code != 200 {
 		httpx.WriteError(w, r, code, msg)
 		return
@@ -1998,7 +2039,12 @@ func (h *Handler) mcAcknowledgePunishmentV3(w http.ResponseWriter, r *http.Reque
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	res := h.svc.AcknowledgePunishment(r.Context(), srv, req.PlayerUuid, req.PunishmentId)
+	playerUUID, ok := NormalizeUUID(req.PlayerUuid)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid player UUID")
+		return
+	}
+	res := h.svc.AcknowledgePunishment(r.Context(), srv, playerUUID, req.PunishmentId)
 	httpx.WriteProto(w, r, res.HTTPStatus, &modlv1.PunishmentAcknowledgeResponse{
 		Status:  int32(res.HTTPStatus),
 		Message: res.Message,
@@ -2011,6 +2057,14 @@ func (h *Handler) mcAcknowledgeStatWipeV3(w http.ResponseWriter, r *http.Request
 	var req modlv1.StatWipeAcknowledgeRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !req.Success {
+		httpx.WriteProto(w, r, http.StatusOK, &modlv1.StatWipeAcknowledgeResponse{
+			Status:  200,
+			Success: false,
+			Message: "Stat wipe failed on server; keeping pending",
+		})
 		return
 	}
 	res := h.svc.AcknowledgeStatWipe(r.Context(), srv, pid)

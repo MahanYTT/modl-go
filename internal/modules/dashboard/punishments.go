@@ -61,7 +61,15 @@ func loadPunishmentTypes(ctx context.Context, db *sql.DB, serverID string) (map[
 	}
 
 	var parsed []settingsPunishmentType
-	if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
+	var wrapped struct {
+		PunishmentTypes []settingsPunishmentType `json:"punishmentTypes"`
+		Types           []settingsPunishmentType `json:"types"`
+	}
+	if json.Unmarshal([]byte(dataJSON), &wrapped) == nil && len(wrapped.PunishmentTypes) > 0 {
+		parsed = wrapped.PunishmentTypes
+	} else if len(wrapped.Types) > 0 {
+		parsed = wrapped.Types
+	} else if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
 		return byOrdinal, byName
 	}
 
@@ -201,11 +209,7 @@ func (p parsedPunishment) isActive(nowMs int64) bool {
 	if p.Pardoned {
 		return false
 	}
-	if p.ExpiresAt != nil {
-		return *p.ExpiresAt > nowMs
-	}
-
-	// Check latest duration-change modification
+	// Check latest duration-change modification before falling back to stored ExpiresAt
 	var latestDurMod *punishmentModification
 	for i := range p.Data.Modifications {
 		m := &p.Data.Modifications[i]
@@ -219,6 +223,9 @@ func (p parsedPunishment) isActive(nowMs int64) bool {
 			return true
 		}
 		return latestDurMod.Date+*latestDurMod.EffectiveDuration > nowMs
+	}
+	if p.ExpiresAt != nil {
+		return *p.ExpiresAt > nowMs
 	}
 
 	var dur int64

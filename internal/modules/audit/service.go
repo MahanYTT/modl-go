@@ -92,7 +92,15 @@ type ticketReply struct {
 	Content string `json:"content"`
 	Created int64  `json:"created"`
 	Type    string `json:"type"`
-	Staff   bool   `json:"staff"`
+	Staff   *bool  `json:"staff"`
+}
+
+func (r ticketReply) isNonStaff() bool {
+	if r.Staff != nil && !*r.Staff {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(r.Type))
+	return t == "player" || t == "user"
 }
 
 func (s *Service) GetStaffPerformance(ctx context.Context, serverID, period string) ([]*modlv1.StaffPerformanceResponse, error) {
@@ -175,6 +183,9 @@ func (s *Service) GetStaffPerformance(ctx context.Context, serverID, period stri
 		}
 		firstReplyByStaff := make(map[string]int64)
 		for _, rep := range replies {
+			if rep.isNonStaff() {
+				continue
+			}
 			name := strings.ToLower(strings.TrimSpace(rep.Name))
 			if name == "" {
 				continue
@@ -450,6 +461,9 @@ func (s *Service) GetStaffDetails(ctx context.Context, serverID, username, perio
 		var firstUserReply int64
 		repliedByStaff := false
 		for _, rep := range replies {
+			if rep.isNonStaff() {
+				continue
+			}
 			if strings.EqualFold(strings.TrimSpace(rep.Name), username) {
 				repliedByStaff = true
 				if rep.Created > 0 && (firstUserReply == 0 || rep.Created < firstUserReply) {

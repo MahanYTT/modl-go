@@ -7,8 +7,11 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"modl-go/internal/httpx"
 )
 
 const (
@@ -150,11 +153,14 @@ func ValidateSafeURL(raw string) bool {
 	if s == "" {
 		return true
 	}
+	if strings.ContainsAny(s, "\r\n\x00\\") {
+		return false
+	}
 	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
 		return true
 	}
 	u, err := url.Parse(s)
-	if err != nil {
+	if err != nil || u.User != nil {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
@@ -168,8 +174,12 @@ func ValidateSafeURL(raw string) bool {
 	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return false
 	}
+	// Reject decimal/hex/octal obfuscated integer IPv4 addresses (e.g. 2130706433, 0x7f000001).
+	if _, err := strconv.ParseUint(host, 0, 64); err == nil {
+		return false
+	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+		if httpx.IsBlockedIP(ip) {
 			return false
 		}
 	}
@@ -575,23 +585,33 @@ func (d *DurationDetail) ToMilliseconds() int64 {
 	if d.IsPermanent() {
 		return -1
 	}
-	u := strings.ToLower(strings.TrimSpace(d.Unit))
-	switch u {
-	case "seconds", "second":
-		return d.Value * 1000
-	case "minutes", "minute":
-		return d.Value * 60 * 1000
-	case "hours", "hour":
-		return d.Value * 60 * 60 * 1000
-	case "days", "day":
-		return d.Value * 24 * 60 * 60 * 1000
-	case "weeks", "week":
-		return d.Value * 7 * 24 * 60 * 60 * 1000
-	case "months", "month":
-		return d.Value * 30 * 24 * 60 * 60 * 1000
-	default:
-		return -1
+	if d.Value <= 0 {
+		return 0
 	}
+	const maxDurationMs int64 = 100 * 365 * 24 * 60 * 60 * 1000
+	var unitMs int64
+	switch strings.ToLower(strings.TrimSpace(d.Unit)) {
+	case "seconds", "second":
+		unitMs = 1000
+	case "minutes", "minute":
+		unitMs = 60 * 1000
+	case "hours", "hour":
+		unitMs = 60 * 60 * 1000
+	case "days", "day":
+		unitMs = 24 * 60 * 60 * 1000
+	case "weeks", "week":
+		unitMs = 7 * 24 * 60 * 60 * 1000
+	case "months", "month":
+		unitMs = 30 * 24 * 60 * 60 * 1000
+	case "years", "year":
+		unitMs = 365 * 24 * 60 * 60 * 1000
+	default:
+		return 0
+	}
+	if d.Value > maxDurationMs/unitMs {
+		return maxDurationMs
+	}
+	return d.Value * unitMs
 }
 
 type OffenseLevelDurations struct {
@@ -824,7 +844,7 @@ func intPtr(v int) *int { return &v }
 type SimplePunishmentModView struct {
 	Type              string `json:"type"`
 	Timestamp         *int64 `json:"timestamp"`
-	EffectiveDuration int64  `json:"effectiveDuration"`
+	EffectiveDuration *int64 `json:"effectiveDuration,omitempty"`
 	IssuerName        string `json:"issuerName"`
 }
 

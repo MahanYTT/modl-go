@@ -3,6 +3,7 @@ package ticket
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -109,6 +110,42 @@ func StructToMap(s *structpb.Struct) map[string]any {
 	return s.AsMap()
 }
 
+func isSafeAttachmentURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	if strings.ContainsAny(s, "\r\n\x00\\") {
+		return false
+	}
+	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Host != ""
+}
+
+func sanitizeAttachmentMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		lower := strings.ToLower(k)
+		if lower == "url" || lower == "fileurl" || lower == "file_url" || lower == "href" || lower == "src" {
+			if str, ok := v.(string); ok && !isSafeAttachmentURL(str) {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func ValuesToAttachmentMaps(vals []*structpb.Value) []map[string]any {
 	if len(vals) == 0 {
 		return nil
@@ -120,7 +157,7 @@ func ValuesToAttachmentMaps(vals []*structpb.Value) []map[string]any {
 		}
 		raw := v.AsInterface()
 		if m, ok := raw.(map[string]any); ok {
-			out = append(out, m)
+			out = append(out, sanitizeAttachmentMap(m))
 		} else {
 			out = append(out, map[string]any{"value": raw})
 		}
@@ -137,7 +174,7 @@ func StructsToAttachmentMaps(structs []*structpb.Struct) []map[string]any {
 		if s == nil {
 			continue
 		}
-		out = append(out, s.AsMap())
+		out = append(out, sanitizeAttachmentMap(s.AsMap()))
 	}
 	return out
 }

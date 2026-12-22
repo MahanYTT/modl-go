@@ -393,6 +393,13 @@ func (h *Handler) publicGetArticle(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load article")
 		return
 	}
+	if article.CategoryID != "" {
+		cat, catErr := h.svc.GetCategoryByID(r.Context(), srv.ID, article.CategoryID)
+		if catErr == nil && cat != nil && !cat.IsVisible {
+			httpx.WriteError(w, r, http.StatusNotFound, "Article not found")
+			return
+		}
+	}
 	httpx.WriteProto(w, r, http.StatusOK, toArticleProto(*article))
 }
 
@@ -422,6 +429,7 @@ func (h *Handler) publicSearchArticles(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) invalidate(serverID, resourceID string) {
 	if h.hub != nil {
 		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_KNOWLEDGEBASE, resourceID)
+		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_HOMEPAGE, "")
 	}
 }
 

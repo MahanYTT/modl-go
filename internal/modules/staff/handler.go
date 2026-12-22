@@ -3,7 +3,6 @@ package staff
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -125,18 +124,72 @@ func (h *Handler) roleNameMap(ctx context.Context, serverID string) map[string]s
 	return m
 }
 
-func (h *Handler) resolveRoleID(ctx context.Context, serverID, roleInput string) string {
+func (h *Handler) resolveRole(ctx context.Context, serverID, roleInput string) (*models.StaffRole, bool) {
 	roleInput = strings.TrimSpace(roleInput)
-	if roleInput == "" {
-		return ""
+	if roleInput == "" || strings.EqualFold(roleInput, role.SuperAdminRoleID) || strings.EqualFold(roleInput, "super admin") {
+		return nil, false
 	}
 	roles, _ := h.roles.EnsureDefaultRoles(ctx, serverID)
-	for _, rl := range roles {
-		if rl.ID == roleInput || strings.EqualFold(rl.Name, roleInput) {
-			return rl.ID
+	for i := range roles {
+		if roles[i].ID == roleInput || strings.EqualFold(roles[i].Name, roleInput) {
+			return &roles[i], true
 		}
 	}
-	return roleInput
+	return nil, false
+}
+
+func (h *Handler) callerRoleOrder(ctx context.Context, srv *models.Server, callerEmail string) (int, bool) {
+	if h.roles.IsSuperAdmin(srv, callerEmail) {
+		return -1, true
+	}
+	roleID := h.roles.PanelRoleID(ctx, srv, callerEmail)
+	if roleID == "" {
+		return 0, false
+	}
+	rl, err := h.roles.GetRoleByID(ctx, srv.ID, roleID)
+	if err != nil || rl == nil {
+		return 0, false
+	}
+	return rl.Order, false
+}
+
+func (h *Handler) canManageRole(ctx context.Context, srv *models.Server, callerEmail string, targetRole *models.StaffRole) bool {
+	if targetRole == nil {
+		return false
+	}
+	callerOrd, isSuper := h.callerRoleOrder(ctx, srv, callerEmail)
+	if isSuper {
+		return true
+	}
+	return callerOrd < targetRole.Order
+}
+
+func (h *Handler) canManageStaffRow(ctx context.Context, srv *models.Server, callerEmail string, target staffRow) bool {
+	if strings.EqualFold(target.Email, srv.AdminEmail) {
+		return false
+	}
+	if strings.EqualFold(target.Email, callerEmail) {
+		return h.roles.IsSuperAdmin(srv, callerEmail)
+	}
+	callerOrd, isSuper := h.callerRoleOrder(ctx, srv, callerEmail)
+	if isSuper {
+		return true
+	}
+	if target.RoleID == "" {
+		return true
+	}
+	rl, err := h.roles.GetRoleByID(ctx, srv.ID, target.RoleID)
+	if err != nil || rl == nil {
+		return true
+	}
+	return callerOrd < rl.Order
+}
+
+func (h *Handler) publicScheme() string {
+	if h.cfg != nil && !h.cfg.CookieSecure {
+		return "http"
+	}
+	return "https"
 }
 
 func (h *Handler) toProtoStaff(s staffRow, roleNames map[string]string) *modlv1.StaffResponse {
@@ -166,11 +219,14 @@ func (h *Handler) getAllPanelStaff(w http.ResponseWriter, r *http.Request) {
 	roleNames := h.roleNameMap(r.Context(), srv.ID)
 	pb := make([]*modlv1.StaffResponse, 0, len(list)+1)
 
-	// Synthesize super-admin entry if adminEmail isn't already in staff table
 	adminFound := false
 	for _, s := range list {
 		if strings.EqualFold(s.Email, srv.AdminEmail) {
 			adminFound = true
+			resp := h.toProtoStaff(s, roleNames)
+			resp.Role = "Super Admin"
+			pb = append(pb, resp)
+			continue
 		}
 		pb = append(pb, h.toProtoStaff(s, roleNames))
 	}
@@ -185,7 +241,6 @@ func (h *Handler) getAllPanelStaff(w http.ResponseWriter, r *http.Request) {
 		}}, pb...)
 	}
 
-	// Include pending invitations
 	invRows, err := h.db.QueryContext(r.Context(), `SELECT id, email, role_id, created_at FROM invitations WHERE server_id = ? AND expires_at > ?`, srv.ID, httpx.NowMs())
 	if err == nil {
 		defer invRows.Close()
@@ -223,7 +278,11 @@ func (h *Handler) checkUsername(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getStaffByUsername(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	username := strings.TrimSpace(chi.URLParam(r, "username"))
-	list, _ := h.listStaff(r.Context(), srv.ID)
+	list, err := h.listStaff(r.Context(), srv.ID)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load staff")
+		return
+	}
 	roleNames := h.roleNameMap(r.Context(), srv.ID)
 	for _, s := range list {
 		if strings.EqualFold(s.Username, username) || s.ID == username || strings.EqualFold(s.Email, username) {
@@ -236,15 +295,33 @@ func (h *Handler) getStaffByUsername(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createStaff(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	callerEmail := httpx.GetSessionEmail(r)
 	var req modlv1.CreateStaffRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	em := strings.ToLower(strings.TrimSpace(req.Email))
+	if em == "" || !strings.Contains(em, "@") {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid email address")
+		return
+	}
+	if strings.EqualFold(em, srv.AdminEmail) {
+		httpx.WriteError(w, r, http.StatusConflict, "Email belongs to the server owner")
+		return
+	}
 	rID := ""
-	if req.Role != nil {
-		rID = h.resolveRoleID(r.Context(), srv.ID, *req.Role)
+	if req.Role != nil && strings.TrimSpace(*req.Role) != "" {
+		rl, ok := h.resolveRole(r.Context(), srv.ID, *req.Role)
+		if !ok {
+			httpx.WriteError(w, r, http.StatusBadRequest, "Invalid role")
+			return
+		}
+		if !h.canManageRole(r.Context(), srv, callerEmail, rl) {
+			httpx.WriteError(w, r, http.StatusForbidden, "Cannot assign a role equal to or higher than your own")
+			return
+		}
+		rID = rl.ID
 	}
 	now := httpx.NowMs()
 	s := staffRow{
@@ -267,19 +344,24 @@ func (h *Handler) createStaff(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusConflict, "Staff member already exists")
 		return
 	}
-	h.invalidateStaff(srv.ID, s.ID)
+	h.invalidateStaff(r.Context(), srv.ID, s.ID, "")
 	httpx.WriteProto(w, r, http.StatusCreated, h.toProtoStaff(s, h.roleNameMap(r.Context(), srv.ID)))
 }
 
 func (h *Handler) updateStaff(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	callerEmail := httpx.GetSessionEmail(r)
 	target := strings.TrimSpace(chi.URLParam(r, "username"))
 	var req modlv1.UpdateStaffRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	list, _ := h.listStaff(r.Context(), srv.ID)
+	list, err := h.listStaff(r.Context(), srv.ID)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load staff")
+		return
+	}
 	var found *staffRow
 	for i := range list {
 		if strings.EqualFold(list[i].Username, target) || list[i].ID == target || strings.EqualFold(list[i].Email, target) {
@@ -291,62 +373,153 @@ func (h *Handler) updateStaff(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
 		return
 	}
+	if !h.canManageStaffRow(r.Context(), srv, callerEmail, *found) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Cannot modify a staff member with equal or higher role")
+		return
+	}
+	oldEmail := found.Email
 	if req.Email != nil && strings.TrimSpace(*req.Email) != "" {
-		found.Email = strings.ToLower(strings.TrimSpace(*req.Email))
+		newEm := strings.ToLower(strings.TrimSpace(*req.Email))
+		if !strings.EqualFold(newEm, oldEmail) && h.roles.IsAuthorizedEmail(r.Context(), srv, newEm) {
+			httpx.WriteError(w, r, http.StatusConflict, "Email address is already in use")
+			return
+		}
+		found.Email = newEm
 	}
 	if req.Role != nil && strings.TrimSpace(*req.Role) != "" {
-		found.RoleID = h.resolveRoleID(r.Context(), srv.ID, *req.Role)
+		rl, ok := h.resolveRole(r.Context(), srv.ID, *req.Role)
+		if !ok {
+			httpx.WriteError(w, r, http.StatusBadRequest, "Invalid role")
+			return
+		}
+		if !h.canManageRole(r.Context(), srv, callerEmail, rl) {
+			httpx.WriteError(w, r, http.StatusForbidden, "Cannot assign a role equal to or higher than your own")
+			return
+		}
+		found.RoleID = rl.ID
 	}
 	found.UpdatedAt = httpx.NowMs()
-	_, err := h.db.ExecContext(r.Context(), `UPDATE staff SET email = ?, role_id = ?, updated_at = ? WHERE server_id = ? AND id = ?`,
+	_, err = h.db.ExecContext(r.Context(), `UPDATE staff SET email = ?, role_id = ?, updated_at = ? WHERE server_id = ? AND id = ?`,
 		found.Email, found.RoleID, found.UpdatedAt, srv.ID, found.ID)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update staff")
 		return
 	}
-	h.invalidateStaff(srv.ID, found.ID)
+	if !strings.EqualFold(oldEmail, found.Email) {
+		_, _ = h.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, strings.ToLower(oldEmail))
+		if h.hub != nil {
+			h.hub.DisconnectEmail(srv.ID, oldEmail)
+		}
+	}
+	h.invalidateStaff(r.Context(), srv.ID, found.ID, found.AssignedMinecraftUUID)
 	httpx.WriteProto(w, r, http.StatusOK, h.toProtoStaff(*found, h.roleNameMap(r.Context(), srv.ID)))
 }
 
 func (h *Handler) updateStaffRole(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
+	callerEmail := httpx.GetSessionEmail(r)
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	var req modlv1.UpdateStaffRoleRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	rID := h.resolveRoleID(r.Context(), srv.ID, req.Role)
-	now := httpx.NowMs()
-	res, err := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND (id = ? OR LOWER(email) = ?)`,
-		rID, now, srv.ID, id, strings.ToLower(id))
-	if err != nil {
-		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update staff role")
+	rl, ok := h.resolveRole(r.Context(), srv.ID, req.Role)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid role")
 		return
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	if !h.canManageRole(r.Context(), srv, callerEmail, rl) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Cannot assign a role equal to or higher than your own")
+		return
+	}
+	var target staffRow
+	err := h.db.QueryRowContext(r.Context(),
+		`SELECT id, server_id, email, username, role_id, assigned_minecraft_uuid FROM staff WHERE server_id = ? AND (id = ? OR LOWER(email) = ?) LIMIT 1`,
+		srv.ID, id, strings.ToLower(id),
+	).Scan(&target.ID, &target.ServerID, &target.Email, &target.Username, &target.RoleID, &target.AssignedMinecraftUUID)
+	if err != nil {
 		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
 		return
 	}
-	h.invalidateStaff(srv.ID, id)
+	if !h.canManageStaffRow(r.Context(), srv, callerEmail, target) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Cannot modify this staff member's role")
+		return
+	}
+	now := httpx.NowMs()
+	if _, err := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND id = ?`,
+		rl.ID, now, srv.ID, target.ID); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update staff role")
+		return
+	}
+	if h.hub != nil {
+		h.hub.DisconnectEmail(srv.ID, target.Email)
+	}
+	h.invalidateStaff(r.Context(), srv.ID, target.ID, target.AssignedMinecraftUUID)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Staff role updated"})
 }
 
 func (h *Handler) deleteStaff(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	id := chi.URLParam(r, "id")
-	res, err := h.db.ExecContext(r.Context(), `DELETE FROM staff WHERE server_id = ? AND (id = ? OR LOWER(email) = ?)`, srv.ID, id, strings.ToLower(id))
+	callerEmail := httpx.GetSessionEmail(r)
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if strings.EqualFold(id, role.SuperAdminRoleID) || strings.EqualFold(id, srv.AdminEmail) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Cannot remove the server owner")
+		return
+	}
+
+	var target staffRow
+	err := h.db.QueryRowContext(r.Context(),
+		`SELECT id, server_id, email, username, role_id, assigned_minecraft_uuid FROM staff WHERE server_id = ? AND (id = ? OR LOWER(email) = ?) LIMIT 1`,
+		srv.ID, id, strings.ToLower(id),
+	).Scan(&target.ID, &target.ServerID, &target.Email, &target.Username, &target.RoleID, &target.AssignedMinecraftUUID)
 	if err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
-			h.invalidateStaff(srv.ID, id)
-			httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Staff member removed"})
+		if !h.canManageStaffRow(r.Context(), srv, callerEmail, target) {
+			httpx.WriteError(w, r, http.StatusForbidden, "Cannot remove a staff member with equal or higher role")
 			return
 		}
+		tx, txErr := h.db.BeginTx(r.Context(), nil)
+		if txErr != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to remove staff member")
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		normEmail := strings.ToLower(strings.TrimSpace(target.Email))
+		if _, err := tx.ExecContext(r.Context(), `DELETE FROM staff WHERE server_id = ? AND id = ?`, srv.ID, target.ID); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to remove staff member")
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, normEmail); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to revoke staff sessions")
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(), `DELETE FROM webauthn_credentials WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, normEmail); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to revoke staff passkeys")
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(), `DELETE FROM auth_codes WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, normEmail); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to revoke auth codes")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to remove staff member")
+			return
+		}
+		if h.hub != nil {
+			h.hub.DisconnectEmail(srv.ID, target.Email)
+		}
+		h.invalidateStaff(r.Context(), srv.ID, target.ID, target.AssignedMinecraftUUID)
+		httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Staff member removed"})
+		return
 	}
-	res2, _ := h.db.ExecContext(r.Context(), `DELETE FROM invitations WHERE server_id = ? AND id = ?`, srv.ID, id)
+
+	res2, err2 := h.db.ExecContext(r.Context(), `DELETE FROM invitations WHERE server_id = ? AND id = ?`, srv.ID, id)
+	if err2 != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to revoke invitation")
+		return
+	}
 	if n, _ := res2.RowsAffected(); n > 0 {
-		h.invalidateStaff(srv.ID, id)
+		h.invalidateStaff(r.Context(), srv.ID, id, "")
 		httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Invitation revoked"})
 		return
 	}
@@ -355,6 +528,7 @@ func (h *Handler) deleteStaff(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) inviteStaff(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	callerEmail := httpx.GetSessionEmail(r)
 	var req modlv1.InviteStaffRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -366,7 +540,15 @@ func (h *Handler) inviteStaff(w http.ResponseWriter, r *http.Request) {
 	}
 	emails = append(emails, req.Emails...)
 
-	roleID := h.resolveRoleID(r.Context(), srv.ID, req.Role)
+	rl, ok := h.resolveRole(r.Context(), srv.ID, req.Role)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid role")
+		return
+	}
+	if !h.canManageRole(r.Context(), srv, callerEmail, rl) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Cannot invite staff to a role equal to or higher than your own")
+		return
+	}
 	var succeeded []string
 	var failed []*modlv1.InviteResultResponse_FailedInvite
 	now := httpx.NowMs()
@@ -386,17 +568,17 @@ func (h *Handler) inviteStaff(w http.ResponseWriter, r *http.Request) {
 		_, err := h.db.ExecContext(r.Context(), `
 			INSERT INTO invitations (id, server_id, email, role_id, token, expires_at, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			httpx.NewID(), srv.ID, em, roleID, token, exp, now, now,
+			httpx.NewID(), srv.ID, em, rl.ID, token, exp, now, now,
 		)
 		if err != nil {
 			failed = append(failed, &modlv1.InviteResultResponse_FailedInvite{Email: em, Reason: "Database error"})
 			continue
 		}
-		inviteURL := fmt.Sprintf("https://%s/accept-invitation?token=%s", srv.CustomDomain, token)
+		inviteURL := fmt.Sprintf("%s://%s/accept-invitation?token=%s", h.publicScheme(), srv.CustomDomain, token)
 		_ = h.mailer.SendInvitation(em, srv.ServerName, inviteURL)
 		succeeded = append(succeeded, em)
 	}
-	h.invalidateStaff(srv.ID, "")
+	h.invalidateStaff(r.Context(), srv.ID, "", "")
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.InviteResultResponse{
 		Message: "Invitations processed",
 		Success: succeeded,
@@ -413,13 +595,36 @@ func (h *Handler) resendInvitation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Invitation not found")
 		return
 	}
-	inviteURL := fmt.Sprintf("https://%s/accept-invitation?token=%s", srv.CustomDomain, token)
+	inviteURL := fmt.Sprintf("%s://%s/accept-invitation?token=%s", h.publicScheme(), srv.CustomDomain, token)
 	_ = h.mailer.SendInvitation(em, srv.ServerName, inviteURL)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Invitation resent"})
 }
 
+// acceptInvitationGet is read-only so email link scanners cannot consume invitations.
 func (h *Handler) acceptInvitationGet(w http.ResponseWriter, r *http.Request) {
-	h.acceptInvitationInternal(w, r, r.URL.Query().Get("token"))
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
+		return
+	}
+	srv := httpx.GetServer(r)
+	var em, roleID string
+	var exp int64
+	err := h.db.QueryRowContext(r.Context(),
+		`SELECT email, role_id, expires_at FROM invitations WHERE server_id = ? AND token = ? LIMIT 1`,
+		srv.ID, token,
+	).Scan(&em, &roleID, &exp)
+	if err != nil || exp < httpx.NowMs() {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired invitation.")
+		return
+	}
+	roleName := h.roleNameMap(r.Context(), srv.ID)[roleID]
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"valid":    true,
+		"email":    em,
+		"role":     roleName,
+		"message":  "Invitation is valid. Submit POST to accept.",
+	})
 }
 
 func (h *Handler) acceptInvitationPost(w http.ResponseWriter, r *http.Request) {
@@ -434,32 +639,49 @@ func (h *Handler) acceptInvitationPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) acceptInvitationInternal(w http.ResponseWriter, r *http.Request, token string) {
-	if strings.TrimSpace(token) == "" {
+	token = strings.TrimSpace(token)
+	if token == "" {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid invitation link.")
 		return
 	}
 	srv := httpx.GetServer(r)
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to accept invitation")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var id, em, roleID string
 	var exp int64
-	err := h.db.QueryRowContext(r.Context(), `SELECT id, email, role_id, expires_at FROM invitations WHERE server_id = ? AND token = ? LIMIT 1`, srv.ID, token).Scan(&id, &em, &roleID, &exp)
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT id, email, role_id, expires_at FROM invitations WHERE server_id = ? AND token = ? LIMIT 1`,
+		srv.ID, token,
+	).Scan(&id, &em, &roleID, &exp)
 	if err != nil || exp < httpx.NowMs() {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired invitation.")
 		return
 	}
 	now := httpx.NowMs()
 	username := strings.Split(em, "@")[0]
-	_, err = h.db.ExecContext(r.Context(), `
+	if _, err := tx.ExecContext(r.Context(), `
 		INSERT INTO staff (id, server_id, email, username, role_id, language, date_format, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, 'en', 'MM/dd/yyyy', ?, ?)
 		ON CONFLICT(server_id, email) DO UPDATE SET role_id=excluded.role_id, updated_at=excluded.updated_at`,
 		httpx.NewID(), srv.ID, em, username, roleID, now, now,
-	)
-	if err != nil {
+	); err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to accept invitation")
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM invitations WHERE id = ?`, id)
-	h.invalidateStaff(srv.ID, "")
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM invitations WHERE id = ? AND server_id = ?`, id, srv.ID); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to finalize invitation")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to accept invitation")
+		return
+	}
+	h.invalidateStaff(r.Context(), srv.ID, "", "")
 	roleName := h.roleNameMap(r.Context(), srv.ID)[roleID]
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.AcceptInvitationResponse{
 		Message: "Invitation accepted successfully.",
@@ -487,19 +709,33 @@ func (h *Handler) assignMinecraftPlayer(w http.ResponseWriter, r *http.Request) 
 	if req.MinecraftUsername != nil {
 		userStr = strings.TrimSpace(*req.MinecraftUsername)
 	}
+	now := httpx.NowMs()
 	res, err := h.db.ExecContext(r.Context(),
 		`UPDATE staff SET assigned_minecraft_uuid = ?, assigned_minecraft_username = ?, updated_at = ? WHERE server_id = ? AND (LOWER(email) = ? OR id = ?)`,
-		uuidStr, userStr, httpx.NowMs(), srv.ID, emailParam, emailParam)
+		uuidStr, userStr, now, srv.ID, emailParam, emailParam)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to assign Minecraft player")
 		return
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
-		return
+		// Allow assigning Minecraft player to the Super Admin even before a staff row exists
+		if strings.EqualFold(emailParam, srv.AdminEmail) || emailParam == role.SuperAdminRoleID {
+			uname := strings.Split(srv.AdminEmail, "@")[0]
+			if _, insErr := h.db.ExecContext(r.Context(), `
+				INSERT INTO staff (id, server_id, email, username, role_id, assigned_minecraft_uuid, assigned_minecraft_username, language, date_format, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, 'en', 'MM/dd/yyyy', ?, ?)`,
+				httpx.NewID(), srv.ID, strings.ToLower(srv.AdminEmail), uname, role.SuperAdminRoleID, uuidStr, userStr, now, now,
+			); insErr != nil {
+				httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to assign Minecraft player")
+				return
+			}
+		} else {
+			httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
+			return
+		}
 	}
-	h.invalidateStaff(srv.ID, "")
+	h.invalidateStaff(r.Context(), srv.ID, "", uuidStr)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.StaffMutationResponse{Message: "Minecraft player assigned"})
 }
 
@@ -530,7 +766,9 @@ func (h *Handler) buildMinecraftStaffSummary(ctx context.Context, srv *models.Se
 	out := make([]*modlv1.MinecraftStaffSummaryResponse, 0, len(list))
 	for _, s := range list {
 		rName := roleNames[s.RoleID]
-		if rName == "" {
+		if strings.EqualFold(s.Email, srv.AdminEmail) {
+			rName = "Super Admin"
+		} else if rName == "" {
 			rName = s.RoleID
 		}
 		out = append(out, &modlv1.MinecraftStaffSummaryResponse{
@@ -558,7 +796,9 @@ func (h *Handler) buildMinecraftStaffPerms(ctx context.Context, srv *models.Serv
 			continue
 		}
 		rName := roleNames[s.RoleID]
-		if rName == "" {
+		if strings.EqualFold(s.Email, srv.AdminEmail) {
+			rName = "Super Admin"
+		} else if rName == "" {
 			rName = s.RoleID
 		}
 		out = append(out, &modlv1.MinecraftStaffPermissionsResponse{
@@ -596,14 +836,22 @@ func (h *Handler) updateMinecraftStaffRoleV1(w http.ResponseWriter, r *http.Requ
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
 		return
 	}
-	rID := h.resolveRoleID(r.Context(), srv.ID, body.Role)
-	res, _ := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND (id = ? OR assigned_minecraft_uuid = ?)`,
-		rID, httpx.NowMs(), srv.ID, id, id)
+	rl, ok := h.resolveRole(r.Context(), srv.ID, body.Role)
+	if !ok {
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"status": 400, "message": "Invalid role"})
+		return
+	}
+	res, err := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND (id = ? OR assigned_minecraft_uuid = ?) AND LOWER(email) != LOWER(?)`,
+		rl.ID, httpx.NowMs(), srv.ID, id, id, srv.AdminEmail)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update staff role")
+		return
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		httpx.WriteJSON(w, http.StatusNotFound, map[string]any{"status": 404, "message": "Staff member not found"})
 		return
 	}
-	h.invalidateStaff(srv.ID, id)
+	h.invalidateStaff(r.Context(), srv.ID, id, "")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": 200, "success": true})
 }
 
@@ -616,8 +864,13 @@ func (h *Handler) staffDisconnectV1(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid JSON")
 		return
 	}
-	res, _ := h.db.ExecContext(r.Context(), `UPDATE staff SET last_seen = ?, updated_at = ? WHERE server_id = ? AND assigned_minecraft_uuid = ?`,
-		httpx.NowMs(), httpx.NowMs(), srv.ID, body.MinecraftUUID)
+	now := httpx.NowMs()
+	res, err := h.db.ExecContext(r.Context(), `UPDATE staff SET last_seen = ?, updated_at = ? WHERE server_id = ? AND assigned_minecraft_uuid = ?`,
+		now, now, srv.ID, body.MinecraftUUID)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to record disconnect")
+		return
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		httpx.WriteJSON(w, http.StatusNotFound, map[string]any{"status": 404, "message": "Staff member not found"})
 		return
@@ -651,14 +904,22 @@ func (h *Handler) updateMinecraftStaffRoleV3(w http.ResponseWriter, r *http.Requ
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	rID := h.resolveRoleID(r.Context(), srv.ID, req.Role)
-	res, _ := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND (id = ? OR assigned_minecraft_uuid = ?)`,
-		rID, httpx.NowMs(), srv.ID, id, id)
+	rl, ok := h.resolveRole(r.Context(), srv.ID, req.Role)
+	if !ok {
+		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.MinecraftStaffOperationResponse{Status: 400, Success: false})
+		return
+	}
+	res, err := h.db.ExecContext(r.Context(), `UPDATE staff SET role_id = ?, updated_at = ? WHERE server_id = ? AND (id = ? OR assigned_minecraft_uuid = ?) AND LOWER(email) != LOWER(?)`,
+		rl.ID, httpx.NowMs(), srv.ID, id, id, srv.AdminEmail)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update staff role")
+		return
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		httpx.WriteProto(w, r, http.StatusNotFound, &modlv1.MinecraftStaffOperationResponse{Status: 404, Success: false})
 		return
 	}
-	h.invalidateStaff(srv.ID, id)
+	h.invalidateStaff(r.Context(), srv.ID, id, "")
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.MinecraftStaffOperationResponse{Status: 200, Success: true})
 }
 
@@ -669,8 +930,13 @@ func (h *Handler) staffDisconnectV3(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, _ := h.db.ExecContext(r.Context(), `UPDATE staff SET last_seen = ?, updated_at = ? WHERE server_id = ? AND assigned_minecraft_uuid = ?`,
-		httpx.NowMs(), httpx.NowMs(), srv.ID, req.MinecraftUuid)
+	now := httpx.NowMs()
+	res, err := h.db.ExecContext(r.Context(), `UPDATE staff SET last_seen = ?, updated_at = ? WHERE server_id = ? AND assigned_minecraft_uuid = ?`,
+		now, now, srv.ID, req.MinecraftUuid)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to record disconnect")
+		return
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		httpx.WriteProto(w, r, http.StatusNotFound, &modlv1.MinecraftStaffOperationResponse{Status: 404, Success: false})
 		return
@@ -690,14 +956,18 @@ func (h *Handler) generate2FATokenV1(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := httpx.RandomToken(24)
 	now := httpx.NowMs()
-	res, _ := h.db.ExecContext(r.Context(),
-		`UPDATE staff SET two_factor_token = ?, two_factor_token_ip = ?, two_factor_token_created_at = ?, two_factor_pending_delivery = 1, updated_at = ? WHERE server_id = ? AND assigned_minecraft_uuid = ?`,
+	res, err := h.db.ExecContext(r.Context(),
+		`UPDATE staff SET two_factor_token = ?, two_factor_token_ip = ?, two_factor_token_created_at = ?, two_factor_pending_delivery = 0, updated_at = ? WHERE server_id = ? AND assigned_minecraft_uuid = ?`,
 		tok, body.IP, now, now, srv.ID, body.MinecraftUUID)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to generate 2FA token")
+		return
+	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		httpx.WriteError(w, r, http.StatusNotFound, "Staff member not found")
 		return
 	}
-	verifyURL := fmt.Sprintf("https://%s/staff-2fa/%s", srv.CustomDomain, tok)
+	verifyURL := fmt.Sprintf("%s://%s/verify/%s", h.publicScheme(), srv.CustomDomain, tok)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"token":     tok,
 		"verifyUrl": verifyURL,
@@ -706,30 +976,43 @@ func (h *Handler) generate2FATokenV1(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) verify2FAToken(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	token := chi.URLParam(r, "token")
-	var staffID, mcUUID, tokenIP string
+	token := strings.TrimSpace(chi.URLParam(r, "token"))
+	if token == "" {
+		httpx.WriteError(w, r, http.StatusNotFound, "Invalid or expired 2FA token")
+		return
+	}
+	var staffID, staffEmail, mcUUID, tokenIP string
 	var createdAt int64
 	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id, assigned_minecraft_uuid, two_factor_token_ip, COALESCE(two_factor_token_created_at, 0) FROM staff WHERE server_id = ? AND two_factor_token = ? LIMIT 1`,
-		srv.ID, token).Scan(&staffID, &mcUUID, &tokenIP, &createdAt)
+		`SELECT id, email, assigned_minecraft_uuid, two_factor_token_ip, COALESCE(two_factor_token_created_at, 0) FROM staff WHERE server_id = ? AND two_factor_token = ? LIMIT 1`,
+		srv.ID, token).Scan(&staffID, &staffEmail, &mcUUID, &tokenIP, &createdAt)
 	if err != nil || httpx.NowMs()-createdAt > 15*60*1000 {
 		httpx.WriteError(w, r, http.StatusNotFound, "Invalid or expired 2FA token")
 		return
 	}
+	if sessionEmail := httpx.GetSessionEmail(r); sessionEmail != "" && !strings.EqualFold(sessionEmail, staffEmail) {
+		httpx.WriteError(w, r, http.StatusForbidden, "This verification link belongs to a different staff account")
+		return
+	}
 	exp := time.Now().Add(7 * 24 * time.Hour).UnixMilli()
-	_, _ = h.db.ExecContext(r.Context(),
-		`UPDATE staff SET two_factor_token = '', two_factor_pending_delivery = 0, two_factor_session_ip = ?, two_factor_session_expires_at = ?, updated_at = ? WHERE id = ?`,
-		tokenIP, exp, httpx.NowMs(), staffID)
+	if _, err := h.db.ExecContext(r.Context(),
+		`UPDATE staff SET two_factor_token = '', two_factor_pending_delivery = 1, two_factor_session_ip = ?, two_factor_session_expires_at = ?, updated_at = ? WHERE server_id = ? AND id = ?`,
+		tokenIP, exp, httpx.NowMs(), srv.ID, staffID); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to verify 2FA token")
+		return
+	}
 
 	if h.hub != nil && mcUUID != "" {
 		h.hub.PushStaff2FA(srv.ID, []*modlv1.SyncStaff2FaVerification{{MinecraftUuid: mcUUID}})
 	}
-	_ = json.NewEncoder // keep import clean if needed
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.Staff2FaVerifyResponse{Status: "verified"})
 }
 
-func (h *Handler) invalidateStaff(serverID, staffID string) {
+func (h *Handler) invalidateStaff(ctx context.Context, serverID, staffID, mcUUID string) {
+	now := httpx.NowMs()
+	_, _ = h.db.ExecContext(ctx, `UPDATE servers SET staff_permissions_updated_at = ?, updated_at = ? WHERE id = ?`, now, now, serverID)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(serverID, modlv1.PanelResource_PANEL_RESOURCE_STAFF, staffID)
+		h.hub.PushPermissionsInvalidated(serverID, staffID, mcUUID)
 	}
 }

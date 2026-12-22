@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -79,8 +80,11 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 			r.Post("/ai-dismiss-suggestion/{ticketId}", h.dismissAISuggestion)
 		})
 
-		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{Rule: models.RulePermitAll})).
-			Post("/ai-apply-punishment/{ticketId}", h.applyAIPunishment)
+		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
+			Rule:   models.RuleRequirePermission,
+			View:   "punishment.modify",
+			Modify: "punishment.modify",
+		})).Post("/ai-apply-punishment/{ticketId}", h.applyAIPunishment)
 
 		// Punishment types
 		r.Route("/punishment-types", func(r chi.Router) {
@@ -148,27 +152,54 @@ func (h *Handler) loadSetting(ctx context.Context, serverID, typ string, msg pro
 
 func (h *Handler) saveSetting(ctx context.Context, serverID, typ string, msg proto.Message, expectedVersion *int64) (int64, int64, error) {
 	now := httpx.NowMs()
-	var currentVer int64
-	err := h.db.QueryRowContext(ctx, `SELECT version FROM settings WHERE server_id = ? AND type = ? LIMIT 1`, serverID, typ).Scan(&currentVer)
-	exists := err == nil
-	if !exists {
-		currentVer = 1
+	b, err := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(msg)
+	if err != nil {
+		return 0, 0, err
 	}
-	if expectedVersion != nil && *expectedVersion > 0 && exists && *expectedVersion != currentVer {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentVer int64
+	scanErr := tx.QueryRowContext(ctx, `SELECT version FROM settings WHERE server_id = ? AND type = ? LIMIT 1`, serverID, typ).Scan(&currentVer)
+	exists := scanErr == nil
+	if !exists {
+		if expectedVersion != nil && *expectedVersion > 1 {
+			return 1, 0, fmt.Errorf("CONFLICT:1")
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO settings (id, server_id, type, data_json, version, updated_at)
+			VALUES (?, ?, ?, ?, 1, ?)`,
+			httpx.NewID(), serverID, typ, string(b), now,
+		); err != nil {
+			return 0, 0, err
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, 0, err
+		}
+		return 1, now, nil
+	}
+	if expectedVersion != nil && *expectedVersion > 0 && *expectedVersion != currentVer {
 		return currentVer, 0, fmt.Errorf("CONFLICT:%d", currentVer)
 	}
 	newVer := currentVer + 1
-	if !exists {
-		newVer = 1
-	}
-	b, _ := (protojson.MarshalOptions{EmitUnpopulated: true}).Marshal(msg)
-	_, err = h.db.ExecContext(ctx, `
-		INSERT INTO settings (id, server_id, type, data_json, version, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(server_id, type) DO UPDATE SET data_json=excluded.data_json, version=excluded.version, updated_at=excluded.updated_at`,
-		httpx.NewID(), serverID, typ, string(b), newVer, now,
+	res, err := tx.ExecContext(ctx, `
+		UPDATE settings SET data_json = ?, version = ?, updated_at = ?
+		WHERE server_id = ? AND type = ? AND version = ?`,
+		string(b), newVer, now, serverID, typ, currentVer,
 	)
-	return newVer, now, err
+	if err != nil {
+		return 0, 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return currentVer, 0, fmt.Errorf("CONFLICT:%d", currentVer)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return newVer, now, nil
 }
 
 func metaPB(ver, updatedAt int64) *modlv1.SettingsMeta {
@@ -217,7 +248,11 @@ func (h *Handler) patchGeneralSettings(w http.ResponseWriter, r *http.Request) {
 		gs.ServerDisplayName = *req.ServerDisplayName
 	}
 	if req.DiscordWebhookUrl != nil {
-		gs.DiscordWebhookUrl = *req.DiscordWebhookUrl
+		if err := httpx.ValidateDiscordWebhookURL(*req.DiscordWebhookUrl); err != nil {
+			httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+			return
+		}
+		gs.DiscordWebhookUrl = strings.TrimSpace(*req.DiscordWebhookUrl)
 	}
 	if req.HomepageIconUrl != nil {
 		gs.HomepageIconUrl = *req.HomepageIconUrl
@@ -396,8 +431,12 @@ func (h *Handler) patchWebhooks(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := httpx.ValidateDiscordWebhookURL(req.DiscordWebhookUrl); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 	ws := defaultWebhooks()
-	ws.DiscordWebhookUrl = req.DiscordWebhookUrl
+	ws.DiscordWebhookUrl = strings.TrimSpace(req.DiscordWebhookUrl)
 	ws.DiscordAdminRoleId = req.DiscordAdminRoleId
 	ws.BotName = req.BotName
 	ws.AvatarUrl = req.AvatarUrl
@@ -411,7 +450,10 @@ func (h *Handler) patchWebhooks(w http.ResponseWriter, r *http.Request) {
 			AuditLogs:      req.Notifications.AuditLogs != nil && *req.Notifications.AuditLogs,
 		}
 	}
-	_, _, _ = h.saveSetting(r.Context(), srv.ID, "webhooks", ws, nil)
+	if _, _, err := h.saveSetting(r.Context(), srv.ID, "webhooks", ws, nil); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to save webhooks")
+		return
+	}
 	h.invalidate(srv.ID)
 	httpx.WriteProto(w, r, http.StatusOK, ws)
 }
@@ -420,8 +462,13 @@ func (h *Handler) testWebhook(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	ws := defaultWebhooks()
 	_, _, _ = h.loadSetting(r.Context(), srv.ID, "webhooks", ws)
-	if strings.TrimSpace(ws.DiscordWebhookUrl) == "" {
-		httpx.WriteError(w, r, http.StatusBadRequest, "Failed to send webhook test")
+	target := strings.TrimSpace(ws.DiscordWebhookUrl)
+	if target == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Discord webhook URL is not configured")
+		return
+	}
+	if err := httpx.ValidateDiscordWebhookURL(target); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{
@@ -432,14 +479,23 @@ func (h *Handler) testWebhook(w http.ResponseWriter, r *http.Request) {
 			"color":       5793266,
 		}},
 	})
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Post(ws.DiscordWebhookUrl, "application/json", bytes.NewReader(payload))
+	client := httpx.SafeOutboundHTTPClient(8 * time.Second)
+	reqOut, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target, bytes.NewReader(payload))
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Failed to send webhook test")
+		return
+	}
+	reqOut.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(reqOut)
 	if err != nil || resp.StatusCode >= 300 {
 		if resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 		}
 		httpx.WriteError(w, r, http.StatusBadRequest, "Failed to send webhook test")
 		return
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.WebhookTestResponse{Message: "Webhook test sent successfully"})
 }
@@ -544,8 +600,9 @@ func (h *Handler) patchQuickResponses(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) uploadIcon(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
-	if err := r.ParseMultipartForm(10 << 20); err != nil {
-		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid multipart form")
+	r.Body = http.MaxBytesReader(w, r.Body, 5<<20)
+	if err := r.ParseMultipartForm(5 << 20); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or oversized icon upload (max 5 MB)")
 		return
 	}
 	file, header, err := r.FormFile("icon")
@@ -555,11 +612,21 @@ func (h *Handler) uploadIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	iconType := strings.ToLower(strings.TrimSpace(r.FormValue("iconType")))
-	ct := header.Header.Get("Content-Type")
-	if ct == "" {
-		ct = "image/png"
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	sniffed := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(head[:n]), ";")[0]))
+	allowedIconTypes := map[string]bool{
+		"image/png":  true,
+		"image/jpeg": true,
+		"image/webp": true,
+		"image/gif":  true,
 	}
-	rec, err := h.storage.Save(r.Context(), srv.ID, "icons", header.Filename, ct, file)
+	if !allowedIconTypes[sniffed] {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Icon must be a valid PNG, JPEG, WebP, or GIF image")
+		return
+	}
+	combined := io.MultiReader(bytes.NewReader(head[:n]), file)
+	rec, err := h.storage.Save(r.Context(), srv.ID, "icons", header.Filename, sniffed, combined)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to save icon")
 		return
@@ -690,6 +757,7 @@ func (h *Handler) createPunishmentType(w http.ResponseWriter, r *http.Request) {
 	h.savePunishmentTypes(r.Context(), srv.ID, types)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
+		h.hub.PushPunishmentTypesInvalidated(srv.ID, "")
 	}
 	httpx.WriteProto(w, r, http.StatusOK, pt)
 }
@@ -729,6 +797,7 @@ func (h *Handler) resetPunishmentTypes(w http.ResponseWriter, r *http.Request) {
 	h.savePunishmentTypes(r.Context(), srv.ID, defs)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
+		h.hub.PushPunishmentTypesInvalidated(srv.ID, "")
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelPunishmentTypesResponse{PunishmentTypes: defs})
 }
@@ -745,6 +814,10 @@ func (h *Handler) deletePunishmentType(w http.ResponseWriter, r *http.Request) {
 	found := false
 	for _, t := range types {
 		if t.Ordinal != nil && int(*t.Ordinal) == ord {
+			if t.Customizable != nil && !*t.Customizable {
+				httpx.WriteError(w, r, http.StatusBadRequest, "Built-in punishment types cannot be deleted")
+				return
+			}
 			found = true
 			continue
 		}
@@ -757,6 +830,7 @@ func (h *Handler) deletePunishmentType(w http.ResponseWriter, r *http.Request) {
 	h.savePunishmentTypes(r.Context(), srv.ID, kept)
 	if h.hub != nil {
 		h.hub.InvalidatePanel(srv.ID, modlv1.PanelResource_PANEL_RESOURCE_PUNISHMENT_TYPES, "")
+		h.hub.PushPunishmentTypesInvalidated(srv.ID, strconv.Itoa(ord))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true})
 }
@@ -788,7 +862,7 @@ func fromPunishmentTypeReq(req *modlv1.PunishmentTypeRequest, ord int32, cust bo
 func (h *Handler) getMinecraftPunishmentTypesV1(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	types := h.loadPunishmentTypes(r.Context(), srv.ID)
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": 200, "punishmentTypes": types})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": 200, "data": types, "punishmentTypes": types})
 }
 
 func (h *Handler) getMinecraftPunishmentTypesV3(w http.ResponseWriter, r *http.Request) {
@@ -914,7 +988,23 @@ func (h *Handler) configureDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	norm := httpx.NormalizeServerDomain(req.CustomDomain)
-	_, _ = h.db.ExecContext(r.Context(), `UPDATE servers SET custom_domain_override = ?, updated_at = ? WHERE id = ?`, norm, httpx.NowMs(), srv.ID)
+	if norm == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid custom domain")
+		return
+	}
+	var conflict int
+	_ = h.db.QueryRowContext(r.Context(),
+		`SELECT COUNT(*) FROM servers WHERE id != ? AND (LOWER(custom_domain) = ? OR LOWER(custom_domain_override) = ?)`,
+		srv.ID, norm, norm,
+	).Scan(&conflict)
+	if conflict > 0 {
+		httpx.WriteError(w, r, http.StatusConflict, "Domain is already assigned to another server")
+		return
+	}
+	if _, err := h.db.ExecContext(r.Context(), `UPDATE servers SET custom_domain_override = ?, updated_at = ? WHERE id = ?`, norm, httpx.NowMs(), srv.ID); err != nil {
+		httpx.WriteError(w, r, http.StatusConflict, "Failed to update custom domain")
+		return
+	}
 	srv.CustomDomainOverride = norm
 	h.invalidate(srv.ID)
 	h.getDomainSettings(w, r)
@@ -927,7 +1017,9 @@ func (h *Handler) verifyDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	norm := httpx.NormalizeServerDomain(req.Domain)
-	_, err := net.LookupHost(norm)
+	dnsCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	_, err := net.DefaultResolver.LookupHost(dnsCtx, norm)
 	status := "active"
 	msg := "Domain verified"
 	cnameOK := true

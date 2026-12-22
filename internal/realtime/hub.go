@@ -18,28 +18,59 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-const ProtocolVersion = 1
-
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  65536,
-	WriteBufferSize: 65536,
-	CheckOrigin: func(r *http.Request) bool {
-		return true
-	},
-}
+const (
+	ProtocolVersion    = 1
+	sendQueueCapacity  = 64
+	maxConnsPerServer  = 256
+	maxGlobalConns     = 2048
+	writeWaitDuration  = 10 * time.Second
+	heartbeatInterval  = 25 * time.Second
+	readIdleTimeout    = 75 * time.Second
+)
 
 type connection struct {
 	id         string
 	ws         *websocket.Conn
-	mu         sync.Mutex
 	serverID   string
 	clientKind modlv1.ClientKind
 	email      string
-	topics     map[modlv1.Topic]bool
-	closed     bool
+
+	topicsMu sync.RWMutex
+	topics   map[modlv1.Topic]bool
+
+	sendCh    chan []byte
+	closeOnce sync.Once
+	closedCh  chan struct{}
 }
 
-func (c *connection) sendEnvelope(env *modlv1.RealtimeEnvelope) error {
+func newConnection(ws *websocket.Conn) *connection {
+	return &connection{
+		id:       httpx.NewID(),
+		ws:       ws,
+		topics:   make(map[modlv1.Topic]bool),
+		sendCh:   make(chan []byte, sendQueueCapacity),
+		closedCh: make(chan struct{}),
+	}
+}
+
+func (c *connection) hasTopic(t modlv1.Topic) bool {
+	c.topicsMu.RLock()
+	ok := c.topics[t]
+	c.topicsMu.RUnlock()
+	return ok
+}
+
+func (c *connection) setTopic(t modlv1.Topic, subscribed bool) {
+	c.topicsMu.Lock()
+	if subscribed {
+		c.topics[t] = true
+	} else {
+		delete(c.topics, t)
+	}
+	c.topicsMu.Unlock()
+}
+
+func marshalEnvelope(env *modlv1.RealtimeEnvelope) ([]byte, error) {
 	if env.ProtocolVersion == 0 {
 		env.ProtocolVersion = ProtocolVersion
 	}
@@ -49,29 +80,83 @@ func (c *connection) sendEnvelope(env *modlv1.RealtimeEnvelope) error {
 	if env.EventId == "" {
 		env.EventId = httpx.NewID()
 	}
-	b, err := proto.Marshal(env)
+	return proto.Marshal(env)
+}
+
+func (c *connection) enqueue(b []byte) bool {
+	select {
+	case <-c.closedCh:
+		return false
+	default:
+	}
+	select {
+	case c.sendCh <- b:
+		return true
+	case <-c.closedCh:
+		return false
+	default:
+		// Slow consumer: drop connection instead of blocking publishers.
+		c.close(websocket.ClosePolicyViolation, "Slow consumer")
+		return false
+	}
+}
+
+func (c *connection) sendEnvelopeAsync(env *modlv1.RealtimeEnvelope) bool {
+	b, err := marshalEnvelope(env)
+	if err != nil {
+		return false
+	}
+	return c.enqueue(b)
+}
+
+func (c *connection) writeDirect(env *modlv1.RealtimeEnvelope) error {
+	b, err := marshalEnvelope(env)
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return websocket.ErrCloseSent
-	}
-	_ = c.ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_ = c.ws.SetWriteDeadline(time.Now().Add(writeWaitDuration))
 	return c.ws.WriteMessage(websocket.BinaryMessage, b)
 }
 
-func (c *connection) close(code int, reason string) {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return
+func (c *connection) writeLoop() {
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+	var seq uint64
+	for {
+		select {
+		case <-c.closedCh:
+			return
+		case msg := <-c.sendCh:
+			_ = c.ws.SetWriteDeadline(time.Now().Add(writeWaitDuration))
+			if err := c.ws.WriteMessage(websocket.BinaryMessage, msg); err != nil {
+				c.close(websocket.CloseAbnormalClosure, "")
+				return
+			}
+		case <-ticker.C:
+			seq++
+			b, err := marshalEnvelope(&modlv1.RealtimeEnvelope{
+				Payload: &modlv1.RealtimeEnvelope_Heartbeat{
+					Heartbeat: &modlv1.Heartbeat{Sequence: seq},
+				},
+			})
+			if err != nil {
+				continue
+			}
+			_ = c.ws.SetWriteDeadline(time.Now().Add(writeWaitDuration))
+			if err := c.ws.WriteMessage(websocket.BinaryMessage, b); err != nil {
+				c.close(websocket.CloseAbnormalClosure, "")
+				return
+			}
+		}
 	}
-	c.closed = true
-	_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(2*time.Second))
-	_ = c.ws.Close()
-	c.mu.Unlock()
+}
+
+func (c *connection) close(code int, reason string) {
+	c.closeOnce.Do(func() {
+		close(c.closedCh)
+		_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(2*time.Second))
+		_ = c.ws.Close()
+	})
 }
 
 type Hub struct {
@@ -94,22 +179,33 @@ func NewHub(cfg *config.Config, servers models.ServerResolver, sessions models.S
 	}
 }
 
+func (h *Hub) upgrader() websocket.Upgrader {
+	return websocket.Upgrader{
+		ReadBufferSize:  65536,
+		WriteBufferSize: 65536,
+		CheckOrigin: func(r *http.Request) bool {
+			origin := strings.TrimSpace(r.Header.Get("Origin"))
+			if origin == "" {
+				return true
+			}
+			return httpx.IsOriginAllowed(h.cfg, r, origin)
+		},
+	}
+}
+
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if !h.cfg.RealtimeEnabled {
 		http.Error(w, "Realtime disabled", http.StatusServiceUnavailable)
 		return
 	}
-	ws, err := upgrader.Upgrade(w, r, nil)
+	u := h.upgrader()
+	ws, err := u.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	ws.SetReadLimit(65536)
 
-	conn := &connection{
-		id:     httpx.NewID(),
-		ws:     ws,
-		topics: make(map[modlv1.Topic]bool),
-	}
+	conn := newConnection(ws)
 	defer h.removeConn(conn)
 
 	// Handshake timeout: expect ClientHello as first binary message
@@ -132,7 +228,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	srv, email, authErr := h.authenticate(r, hello)
 	if authErr != nil {
-		_ = conn.sendEnvelope(&modlv1.RealtimeEnvelope{
+		_ = conn.writeDirect(&modlv1.RealtimeEnvelope{
 			Payload: &modlv1.RealtimeEnvelope_Error{
 				Error: &modlv1.Error{
 					Code:    modlv1.ErrorCode_ERROR_CODE_UNAUTHORIZED,
@@ -146,20 +242,25 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	conn.serverID = srv.ID
 	conn.clientKind = hello.ClientKind
-	conn.email = email
+	conn.email = strings.ToLower(strings.TrimSpace(email))
 
 	var accepted []modlv1.Topic
 	for _, t := range hello.SupportedTopics {
 		if h.canSubscribe(r.Context(), srv, conn, t) {
-			conn.topics[t] = true
+			conn.setTopic(t, true)
 			accepted = append(accepted, t)
 		}
 	}
 
-	h.addConn(conn)
+	if !h.addConn(conn) {
+		conn.close(websocket.CloseTryAgainLater, "Connection limit reached")
+		return
+	}
+
+	go conn.writeLoop()
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	_ = conn.sendEnvelope(&modlv1.RealtimeEnvelope{
+	conn.sendEnvelopeAsync(&modlv1.RealtimeEnvelope{
 		Payload: &modlv1.RealtimeEnvelope_ServerHello{
 			ServerHello: &modlv1.ServerHello{
 				ProtocolVersion: ProtocolVersion,
@@ -170,12 +271,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
-	stopHeartbeat := make(chan struct{})
-	defer close(stopHeartbeat)
-	go h.heartbeatLoop(conn, stopHeartbeat)
-
 	for {
-		_ = ws.SetReadDeadline(time.Now().Add(75 * time.Second))
+		_ = ws.SetReadDeadline(time.Now().Add(readIdleTimeout))
 		mt, data, err := ws.ReadMessage()
 		if err != nil {
 			return
@@ -189,7 +286,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch p := in.Payload.(type) {
 		case *modlv1.RealtimeEnvelope_Heartbeat:
-			_ = conn.sendEnvelope(&modlv1.RealtimeEnvelope{
+			conn.sendEnvelopeAsync(&modlv1.RealtimeEnvelope{
 				Payload: &modlv1.RealtimeEnvelope_Heartbeat{
 					Heartbeat: &modlv1.Heartbeat{Sequence: p.Heartbeat.Sequence},
 				},
@@ -197,37 +294,12 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		case *modlv1.RealtimeEnvelope_Subscribe:
 			for _, t := range p.Subscribe.Topics {
 				if h.canSubscribe(r.Context(), srv, conn, t) {
-					conn.mu.Lock()
-					conn.topics[t] = true
-					conn.mu.Unlock()
+					conn.setTopic(t, true)
 				}
 			}
 		case *modlv1.RealtimeEnvelope_Unsubscribe:
 			for _, t := range p.Unsubscribe.Topics {
-				conn.mu.Lock()
-				delete(conn.topics, t)
-				conn.mu.Unlock()
-			}
-		}
-	}
-}
-
-func (h *Hub) heartbeatLoop(conn *connection, stop <-chan struct{}) {
-	ticker := time.NewTicker(25 * time.Second)
-	defer ticker.Stop()
-	var seq uint64
-	for {
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
-			seq++
-			if err := conn.sendEnvelope(&modlv1.RealtimeEnvelope{
-				Payload: &modlv1.RealtimeEnvelope_Heartbeat{
-					Heartbeat: &modlv1.Heartbeat{Sequence: seq},
-				},
-			}); err != nil {
-				return
+				conn.setTopic(t, false)
 			}
 		}
 	}
@@ -249,6 +321,9 @@ func (h *Hub) authenticate(r *http.Request, hello *modlv1.ClientHello) (*models.
 		domain := ""
 		if hello.TenantId != nil {
 			domain = httpx.NormalizeServerDomain(*hello.TenantId)
+		}
+		if domain == "" && hello.ServerName != nil {
+			domain = httpx.NormalizeServerDomain(*hello.ServerName)
 		}
 		if domain == "" {
 			domain = httpx.NormalizeServerDomain(r.Header.Get("X-Server-Domain"))
@@ -315,13 +390,17 @@ func (h *Hub) canSubscribe(ctx context.Context, srv *models.Server, conn *connec
 		case modlv1.Topic_TOPIC_PANEL_MIGRATIONS:
 			return h.perms.HasPermission(ctx, srv, roleID, "admin.settings.view.migration")
 		case modlv1.Topic_TOPIC_PANEL_PLAYERS, modlv1.Topic_TOPIC_PANEL_PUNISHMENTS:
-			return h.perms.HasPermission(ctx, srv, roleID, "punishment.modify")
+			return h.perms.HasPermission(ctx, srv, roleID, "punishment.view") ||
+				h.perms.HasPermission(ctx, srv, roleID, "punishment.modify") ||
+				h.perms.HasAnyWithPrefix(ctx, srv, roleID, "punishment.apply.")
 		case modlv1.Topic_TOPIC_PANEL_STAFF:
 			return h.perms.HasPermission(ctx, srv, roleID, "admin.staff.manage.members")
 		case modlv1.Topic_TOPIC_PANEL_ROLES:
 			return h.perms.HasPermission(ctx, srv, roleID, "admin.staff.manage.roles")
 		case modlv1.Topic_TOPIC_PANEL_PUNISHMENT_TYPES:
-			return h.perms.HasPermission(ctx, srv, roleID, "admin.settings.view.punishments")
+			return h.perms.HasPermission(ctx, srv, roleID, "admin.settings.view.punishments") ||
+				h.perms.HasPermission(ctx, srv, roleID, "punishment.view") ||
+				h.perms.HasPermission(ctx, srv, roleID, "punishment.modify")
 		case modlv1.Topic_TOPIC_PANEL_KNOWLEDGEBASE, modlv1.Topic_TOPIC_PANEL_HOMEPAGE:
 			return h.perms.HasPermission(ctx, srv, roleID, "admin.settings.view.content")
 		case modlv1.Topic_TOPIC_PANEL_SETTINGS:
@@ -335,10 +414,23 @@ func (h *Hub) canSubscribe(ctx context.Context, srv *models.Server, conn *connec
 	return false
 }
 
-func (h *Hub) addConn(c *connection) {
+func (h *Hub) addConn(c *connection) bool {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.conns) >= maxGlobalConns {
+		return false
+	}
+	perServer := 0
+	for _, existing := range h.conns {
+		if existing.serverID == c.serverID {
+			perServer++
+		}
+	}
+	if perServer >= maxConnsPerServer {
+		return false
+	}
 	h.conns[c.id] = c
-	h.mu.Unlock()
+	return true
 }
 
 func (h *Hub) removeConn(c *connection) {
@@ -348,26 +440,61 @@ func (h *Hub) removeConn(c *connection) {
 	c.close(websocket.CloseNormalClosure, "")
 }
 
+func (h *Hub) DisconnectEmail(serverID, email string) {
+	target := strings.ToLower(strings.TrimSpace(email))
+	if target == "" {
+		return
+	}
+	h.mu.RLock()
+	var toClose []*connection
+	for _, c := range h.conns {
+		if c.serverID == serverID && c.clientKind == modlv1.ClientKind_CLIENT_KIND_PANEL && c.email == target {
+			toClose = append(toClose, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range toClose {
+		c.close(websocket.ClosePolicyViolation, "Session revoked")
+	}
+}
+
+func (h *Hub) CloseAll() {
+	h.mu.Lock()
+	all := make([]*connection, 0, len(h.conns))
+	for _, c := range h.conns {
+		all = append(all, c)
+	}
+	clear(h.conns)
+	h.mu.Unlock()
+	for _, c := range all {
+		c.close(websocket.CloseGoingAway, "Server shutting down")
+	}
+}
+
+func (h *Hub) ActiveConnections() int {
+	h.mu.RLock()
+	n := len(h.conns)
+	h.mu.RUnlock()
+	return n
+}
+
 func (h *Hub) Publish(serverID string, topic modlv1.Topic, env *modlv1.RealtimeEnvelope) {
+	b, err := marshalEnvelope(env)
+	if err != nil {
+		log.Printf("realtime marshal error: %v", err)
+		return
+	}
 	h.mu.RLock()
 	var targets []*connection
 	for _, c := range h.conns {
-		if c.serverID != serverID {
-			continue
-		}
-		c.mu.Lock()
-		sub := c.topics[topic]
-		c.mu.Unlock()
-		if sub {
+		if c.serverID == serverID && c.hasTopic(topic) {
 			targets = append(targets, c)
 		}
 	}
 	h.mu.RUnlock()
 
 	for _, c := range targets {
-		if err := c.sendEnvelope(env); err != nil {
-			log.Printf("realtime send error conn=%s: %v", c.id, err)
-		}
+		c.enqueue(b)
 	}
 }
 
@@ -385,6 +512,29 @@ func (h *Hub) InvalidatePanel(serverID string, resource modlv1.PanelResource, re
 	}
 	h.Publish(serverID, topic, &modlv1.RealtimeEnvelope{
 		Payload: &modlv1.RealtimeEnvelope_PanelInvalidated{PanelInvalidated: ev},
+	})
+}
+
+func (h *Hub) PushPermissionsInvalidated(serverID, staffID, mcUUID string) {
+	ev := &modlv1.PermissionInvalidatedEvent{}
+	if staffID != "" {
+		ev.StaffId = &staffID
+	}
+	if mcUUID != "" {
+		ev.MinecraftUuid = &mcUUID
+	}
+	h.Publish(serverID, modlv1.Topic_TOPIC_MINECRAFT_PERMISSIONS, &modlv1.RealtimeEnvelope{
+		Payload: &modlv1.RealtimeEnvelope_PermissionInvalidated{PermissionInvalidated: ev},
+	})
+}
+
+func (h *Hub) PushPunishmentTypesInvalidated(serverID, typeID string) {
+	ev := &modlv1.PunishmentTypeInvalidatedEvent{}
+	if typeID != "" {
+		ev.PunishmentTypeId = &typeID
+	}
+	h.Publish(serverID, modlv1.Topic_TOPIC_MINECRAFT_PUNISHMENT_TYPES, &modlv1.RealtimeEnvelope{
+		Payload: &modlv1.RealtimeEnvelope_PunishmentTypeInvalidated{PunishmentTypeInvalidated: ev},
 	})
 }
 

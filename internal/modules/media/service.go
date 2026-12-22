@@ -183,6 +183,16 @@ func (s *Service) PresignUpload(
 	sig := s.signPresign(key, expUnix, baseCT, fileSize)
 
 	s.pendingMu.Lock()
+	now := time.Now().UTC()
+	for k, p := range s.pending {
+		if now.After(p.ExpiresAt) {
+			delete(s.pending, k)
+		}
+	}
+	if len(s.pending) >= 4096 {
+		s.pendingMu.Unlock()
+		return nil, ErrTempLimitExceeded
+	}
 	s.pending[key] = pendingUpload{
 		ServerID:    serverID,
 		FileName:    sanitizeFileName(fileName),
@@ -207,12 +217,19 @@ func (s *Service) HandlePresignedPut(key, expStr, sig, contentType string, maxDe
 	if !s.IsConfigured() {
 		return ErrStorageNotConfigured
 	}
+	if hasPathTraversal(key) {
+		return ErrForbidden
+	}
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().UTC().Unix() > expUnix {
 		return fmt.Errorf("%w: presigned URL expired", ErrForbidden)
 	}
 
-	// Verify signature against either the exact pending upload or signed metadata
+	serverID := strings.Split(key, "/")[0]
+	if existing, err := s.store.GetByKey(context.Background(), serverID, key); err == nil && existing != nil {
+		return fmt.Errorf("%w: upload key already confirmed", ErrForbidden)
+	}
+
 	s.pendingMu.RLock()
 	pend, hasPending := s.pending[key]
 	s.pendingMu.RUnlock()
@@ -223,13 +240,14 @@ func (s *Service) HandlePresignedPut(key, expStr, sig, contentType string, maxDe
 		if !hmac.Equal([]byte(sig), []byte(s.signPresign(key, expUnix, pend.ContentType, pend.Size))) {
 			return fmt.Errorf("%w: invalid upload signature", ErrForbidden)
 		}
-		maxBytes = pend.Size
-		if ct == "" {
-			ct = pend.ContentType
+		if ct != "" && ct != pend.ContentType {
+			return fmt.Errorf("%w: content type mismatch", ErrForbidden)
 		}
+		ct = pend.ContentType
+		maxBytes = pend.Size
 	} else {
-		if maxDeclaredSize <= 0 {
-			maxDeclaredSize = 100 * 1024 * 1024
+		if maxDeclaredSize <= 0 || maxDeclaredSize > 100*1024*1024 {
+			return fmt.Errorf("%w: upload session expired or unknown", ErrForbidden)
 		}
 		if ct == "" {
 			ct = "application/octet-stream"
@@ -237,11 +255,11 @@ func (s *Service) HandlePresignedPut(key, expStr, sig, contentType string, maxDe
 		if !hmac.Equal([]byte(sig), []byte(s.signPresign(key, expUnix, ct, maxDeclaredSize))) {
 			return fmt.Errorf("%w: invalid upload signature", ErrForbidden)
 		}
+		uploadType := NormalizeUploadType(ExtractUploadType(key))
+		if ok, _ := ValidateMetadata(ExtractFileName(key), ct, maxDeclaredSize, uploadType, false); !ok {
+			return fmt.Errorf("%w: invalid upload metadata", ErrForbidden)
+		}
 		maxBytes = maxDeclaredSize
-	}
-
-	if hasPathTraversal(key) {
-		return ErrForbidden
 	}
 
 	diskPath := s.store.DiskPath(key)
@@ -266,10 +284,14 @@ func (s *Service) HandlePresignedPut(key, expStr, sig, contentType string, maxDe
 		_ = os.Remove(diskPath)
 		return fmt.Errorf("%w: uploaded payload exceeds expected size", ErrInvalidInput)
 	}
+	if sniffed := detectFileContentType(diskPath); sniffed != "" && !IsSniffedTypeAllowed(sniffed, ct) {
+		_ = os.Remove(diskPath)
+		return fmt.Errorf("%w: file contents are not allowed", ErrInvalidInput)
+	}
 
 	s.pendingMu.Lock()
 	s.pending[key] = pendingUpload{
-		ServerID:    strings.Split(key, "/")[0],
+		ServerID:    serverID,
 		FileName:    ExtractFileName(key),
 		ContentType: ct,
 		Size:        n,
@@ -504,7 +526,7 @@ func (s *Service) DeleteByKey(ctx context.Context, serverID, key string) (bool, 
 	// Check if orphan exists on disk
 	if s.store != nil {
 		diskPath := s.store.DiskPath(key)
-		if _, statErr := os.Stat(diskPath); statErr == nil {
+		if info, statErr := os.Stat(diskPath); statErr == nil && !info.IsDir() {
 			if rmErr := os.Remove(diskPath); rmErr != nil {
 				return false, rmErr
 			}
@@ -580,23 +602,14 @@ func (s *Service) GetDownloadRecord(ctx context.Context, serverID, key string) (
 }
 
 func (s *Service) GetFileByID(ctx context.Context, serverID, id string) (*storage.FileRecord, string, error) {
-	if !s.IsConfigured() {
+	if !s.IsConfigured() || strings.TrimSpace(serverID) == "" || strings.TrimSpace(id) == "" {
 		return nil, "", ErrNotFound
 	}
-	var row *sql.Row
-	if serverID != "" {
-		row = s.db.QueryRowContext(ctx,
-			`SELECT id, server_id, key, file_name, size, content_type, category, created_at
-			 FROM storage_files WHERE server_id = ? AND id = ?`,
-			serverID, id,
-		)
-	} else {
-		row = s.db.QueryRowContext(ctx,
-			`SELECT id, server_id, key, file_name, size, content_type, category, created_at
-			 FROM storage_files WHERE id = ?`,
-			id,
-		)
-	}
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, server_id, key, file_name, size, content_type, category, created_at
+		 FROM storage_files WHERE server_id = ? AND id = ? AND category NOT IN ('backup', 'logs')`,
+		serverID, id,
+	)
 	var rec storage.FileRecord
 	if err := row.Scan(&rec.ID, &rec.ServerID, &rec.Key, &rec.FileName, &rec.Size, &rec.ContentType, &rec.Category, &rec.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1080,6 +1093,50 @@ func (s *Service) lookupPlayerName(ctx context.Context, serverID, playerUUID str
 	return "Unknown"
 }
 
+func (s *Service) pendingBytesForServer(serverID string, tempOnly bool) int64 {
+	now := time.Now().UTC()
+	prefixes := TempUploadPrefixes(serverID)
+	var sum int64
+	s.pendingMu.RLock()
+	for k, p := range s.pending {
+		if p.ServerID != serverID || now.After(p.ExpiresAt) {
+			continue
+		}
+		if tempOnly && !strings.HasPrefix(k, prefixes[0]) && !strings.HasPrefix(k, prefixes[1]) {
+			continue
+		}
+		sum += p.Size
+	}
+	s.pendingMu.RUnlock()
+	return sum
+}
+
+func (s *Service) CleanupExpiredPending(ctx context.Context) {
+	now := time.Now().UTC()
+	var expiredKeys []string
+	s.pendingMu.Lock()
+	for k, p := range s.pending {
+		if now.After(p.ExpiresAt) {
+			expiredKeys = append(expiredKeys, k)
+			delete(s.pending, k)
+		}
+	}
+	s.pendingMu.Unlock()
+	if s.store == nil {
+		return
+	}
+	for _, k := range expiredKeys {
+		srvID := strings.Split(k, "/")[0]
+		if existing, err := s.store.GetByKey(ctx, srvID, k); err == nil && existing != nil {
+			continue
+		}
+		diskPath := s.store.DiskPath(k)
+		if info, err := os.Stat(diskPath); err == nil && !info.IsDir() {
+			_ = os.Remove(diskPath)
+		}
+	}
+}
+
 func (s *Service) canUpload(ctx context.Context, serverID string, fileSize int64) (bool, error) {
 	if fileSize < 0 {
 		return false, nil
@@ -1088,7 +1145,8 @@ func (s *Service) canUpload(ctx context.Context, serverID string, fileSize int64
 	if err != nil {
 		return false, err
 	}
-	return used+fileSize <= s.maxStorageBytes, nil
+	pending := s.pendingBytesForServer(serverID, false)
+	return used+pending+fileSize <= s.maxStorageBytes, nil
 }
 
 func (s *Service) exceedsTempBudget(ctx context.Context, serverID string, additionalBytes int64) (bool, error) {
@@ -1107,13 +1165,17 @@ func (s *Service) exceedsTempBudget(ctx context.Context, serverID string, additi
 	if err != nil {
 		return false, err
 	}
-	return used+additionalBytes > s.tempUploadCapBytes, nil
+	pending := s.pendingBytesForServer(serverID, true)
+	return used+pending+additionalBytes > s.tempUploadCapBytes, nil
 }
 
 func (s *Service) signPresign(key string, expUnix int64, contentType string, fileSize int64) string {
-	secret := "local-dev-secret"
-	if s.cfg != nil && s.cfg.AuthCodeHashSecret != "" {
+	secret := ""
+	if s.cfg != nil {
 		secret = s.cfg.AuthCodeHashSecret
+	}
+	if secret == "" {
+		secret = "local-dev-secret"
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(fmt.Sprintf("%s|%d|%s|%d", key, expUnix, contentType, fileSize)))
@@ -1126,6 +1188,9 @@ func sha256Hex(raw string) string {
 }
 
 func hasPathTraversal(key string) bool {
+	if strings.Contains(key, `\`) || strings.Contains(key, "\x00") {
+		return true
+	}
 	for _, seg := range strings.Split(key, "/") {
 		if seg == ".." {
 			return true

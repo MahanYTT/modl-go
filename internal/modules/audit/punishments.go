@@ -55,13 +55,22 @@ func loadPunishmentTypes(ctx context.Context, db *sql.DB, serverID string) (map[
 		return byOrdinal, byName
 	}
 
-	var parsed []struct {
+	type rawType struct {
 		ID       *int   `json:"id"`
 		Ordinal  *int   `json:"ordinal"`
 		Name     string `json:"name"`
 		Category string `json:"category"`
 	}
-	if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
+	var parsed []rawType
+	var wrapped struct {
+		PunishmentTypes []rawType `json:"punishmentTypes"`
+		Types           []rawType `json:"types"`
+	}
+	if json.Unmarshal([]byte(dataJSON), &wrapped) == nil && len(wrapped.PunishmentTypes) > 0 {
+		parsed = wrapped.PunishmentTypes
+	} else if len(wrapped.Types) > 0 {
+		parsed = wrapped.Types
+	} else if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
 		return byOrdinal, byName
 	}
 
@@ -268,9 +277,6 @@ func (p parsedPunishment) isUnstarted() bool {
 }
 
 func (p parsedPunishment) effectiveExpiryMs() (int64, bool) {
-	if p.ExpiresAt != nil {
-		return *p.ExpiresAt, true
-	}
 	var latestDur *modificationEntry
 	for i := range p.Modifications {
 		t := strings.ToUpper(p.Modifications[i].Type)
@@ -283,6 +289,9 @@ func (p parsedPunishment) effectiveExpiryMs() (int64, bool) {
 			return 0, false
 		}
 		return latestDur.Date + *latestDur.EffectiveDuration, true
+	}
+	if p.ExpiresAt != nil {
+		return *p.ExpiresAt, true
 	}
 	if p.DurationMs == nil || *p.DurationMs <= 0 {
 		return 0, false

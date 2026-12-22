@@ -67,10 +67,22 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 		r.Get("/{id}", h.getPanelTicketByID)
 		r.Post("/", h.createPanelTicket)
 		r.Patch("/{id}", h.updatePanelTicket)
-		r.Post("/{id}/notes", h.addPanelNote)
+		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
+			Rule:   models.RuleRequirePermission,
+			View:   "ticket.view.all.notes",
+			Modify: "ticket.reply.all.notes",
+		})).Post("/{id}/notes", h.addPanelNote)
 		r.Post("/{id}/replies", h.addPanelReply)
-		r.Post("/{id}/tags", h.addPanelTag)
-		r.Delete("/{id}/tags/{tag}", h.removePanelTag)
+		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
+			Rule:   models.RuleRequirePermission,
+			View:   "ticket.view.all",
+			Modify: "ticket.manage.tags",
+		})).Post("/{id}/tags", h.addPanelTag)
+		r.With(httpx.RequirePanelPolicy(h.roles, models.AccessPolicy{
+			Rule:   models.RuleRequirePermission,
+			View:   "ticket.view.all",
+			Modify: "ticket.manage.tags",
+		})).Delete("/{id}/tags/{tag}", h.removePanelTag)
 		r.Post("/{id}/quick-response", h.processQuickResponse)
 	})
 
@@ -264,6 +276,18 @@ func (h *Handler) bulkUpdateTickets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) callerHasPerm(r *http.Request, srv *models.Server, perm string) bool {
+	if h.roles == nil || srv == nil {
+		return true
+	}
+	email := httpx.GetSessionEmail(r)
+	if h.roles.IsSuperAdmin(srv, email) {
+		return true
+	}
+	roleID := h.roles.PanelRoleID(r.Context(), srv, email)
+	return h.roles.HasPermission(r.Context(), srv, roleID, perm)
+}
+
 func (h *Handler) getPanelTicketByID(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	id := chi.URLParam(r, "id")
@@ -275,7 +299,11 @@ func (h *Handler) getPanelTicketByID(w http.ResponseWriter, r *http.Request) {
 	if email := httpx.GetSessionEmail(r); email != "" {
 		h.service.MarkTicketAsRead(r.Context(), srv.ID, email, id)
 	}
-	httpx.WriteProto(w, r, http.StatusOK, ToProtoTicketResponse(r.Context(), h.store, srv.ID, t))
+	resp := ToProtoTicketResponse(r.Context(), h.store, srv.ID, t)
+	if !h.callerHasPerm(r, srv, "ticket.view.all.notes") {
+		resp.Notes = nil
+	}
+	httpx.WriteProto(w, r, http.StatusOK, resp)
 }
 
 func (h *Handler) createPanelTicket(w http.ResponseWriter, r *http.Request) {
@@ -301,12 +329,36 @@ func (h *Handler) updatePanelTicket(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Status != nil && strings.TrimSpace(*req.Status) != "" && !h.callerHasPerm(r, srv, "ticket.close.all") {
+		httpx.WriteError(w, r, http.StatusForbidden, "Insufficient permissions to change ticket status")
+		return
+	}
+	if req.Locked != nil && !h.callerHasPerm(r, srv, "ticket.close.all.lock") {
+		httpx.WriteError(w, r, http.StatusForbidden, "Insufficient permissions to lock or unlock tickets")
+		return
+	}
+	if req.Hidden != nil && !h.callerHasPerm(r, srv, "ticket.manage.hide") {
+		httpx.WriteError(w, r, http.StatusForbidden, "Insufficient permissions to hide tickets")
+		return
+	}
+	if len(req.Tags) > 0 && !h.callerHasPerm(r, srv, "ticket.manage.tags") {
+		httpx.WriteError(w, r, http.StatusForbidden, "Insufficient permissions to manage tags")
+		return
+	}
+	if req.NewNote != nil && !h.callerHasPerm(r, srv, "ticket.reply.all.notes") {
+		httpx.WriteError(w, r, http.StatusForbidden, "Insufficient permissions to add staff notes")
+		return
+	}
 	t, err := h.service.UpdateTicket(r.Context(), srv, id, &req, httpx.GetSessionEmail(r))
 	if err != nil {
 		writeServiceErr(w, r, err)
 		return
 	}
-	httpx.WriteProto(w, r, http.StatusOK, ToProtoTicketResponse(r.Context(), h.store, srv.ID, t))
+	resp := ToProtoTicketResponse(r.Context(), h.store, srv.ID, t)
+	if !h.callerHasPerm(r, srv, "ticket.view.all.notes") {
+		resp.Notes = nil
+	}
+	httpx.WriteProto(w, r, http.StatusOK, resp)
 }
 
 func (h *Handler) addPanelNote(w http.ResponseWriter, r *http.Request) {

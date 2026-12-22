@@ -13,7 +13,7 @@ services:
       MODL_BOOTSTRAP_SERVER_NAME: "My Minecraft Server"
       MODL_BOOTSTRAP_DOMAIN: "localhost"
       MODL_BOOTSTRAP_ADMIN_EMAIL: "admin@example.com"
-      SESSION_COOKIE_SECURE: "false"
+      MODL_COOKIE_SECURE: "false"
 
 volumes:
   modl_data:

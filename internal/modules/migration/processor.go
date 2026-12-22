@@ -191,22 +191,47 @@ func (s *Service) announceProcessing(ctx context.Context, srv *models.Server, pr
 
 func (s *Service) processBatch(ctx context.Context, serverID string, batch []playerRecord) (processed, skipped int32) {
 	nowMs := time.Now().UnixMilli()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		for _, rec := range batch {
+			uuid := normalizeUUID(rec.MinecraftUUID)
+			if !isValidUUID(uuid) {
+				skipped++
+				continue
+			}
+			if err := s.upsertPlayerRecord(ctx, s.db, serverID, uuid, rec, nowMs); err != nil {
+				skipped++
+				continue
+			}
+			processed++
+		}
+		return processed, skipped
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, rec := range batch {
 		uuid := normalizeUUID(rec.MinecraftUUID)
 		if !isValidUUID(uuid) {
 			skipped++
 			continue
 		}
-		if err := s.upsertPlayerRecord(ctx, serverID, uuid, rec, nowMs); err != nil {
+		if err := s.upsertPlayerRecord(ctx, tx, serverID, uuid, rec, nowMs); err != nil {
 			skipped++
 			continue
 		}
 		processed++
 	}
+	if err := tx.Commit(); err != nil {
+		return 0, int32(len(batch))
+	}
 	return processed, skipped
 }
 
-func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string, rec playerRecord, nowMs int64) error {
+type sqlExecer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (s *Service) upsertPlayerRecord(ctx context.Context, exec sqlExecer, serverID, uuid string, rec playerRecord, nowMs int64) error {
 	usernames := capSlice(rec.Usernames, MaxUsernames)
 	notes := capSlice(rec.Notes, MaxNotesPerPlayer)
 	ips := capSlice(rec.IPAddresses, MaxIPsPerPlayer)
@@ -214,7 +239,7 @@ func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string,
 
 	var existingID, existingUsernamesJSON, existingNotesJSON, existingIPsJSON, existingDataJSON string
 	var existingFirstSeen, existingLastSeen int64
-	err := s.db.QueryRowContext(ctx,
+	err := exec.QueryRowContext(ctx,
 		`SELECT id, usernames_json, notes_json, ip_addresses_json, data_json, first_seen, last_seen
 		 FROM players WHERE server_id = ? AND LOWER(minecraft_uuid) = LOWER(?) LIMIT 1`,
 		serverID, uuid,
@@ -233,7 +258,7 @@ func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string,
 		}
 		dBytes, _ := json.Marshal(dMap)
 
-		if _, insErr := s.db.ExecContext(ctx,
+		if _, insErr := exec.ExecContext(ctx,
 			`INSERT INTO players (id, server_id, minecraft_uuid, current_username, usernames_json, notes_json, ip_addresses_json, data_json, first_seen, last_seen)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			playerID, serverID, uuid, latestUsername, string(uBytes), string(nBytes), string(ipBytes), string(dBytes), nowMs, nowMs,
@@ -275,27 +300,58 @@ func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string,
 		ipBytes, _ := json.Marshal(mergedIPs)
 		dBytes, _ := json.Marshal(mergedData)
 
-		if _, updErr := s.db.ExecContext(ctx,
+		if _, updErr := exec.ExecContext(ctx,
 			`UPDATE players
 			 SET current_username = COALESCE(NULLIF(?, ''), current_username),
-			     usernames_json = ?, notes_json = ?, ip_addresses_json = ?, data_json = ?, last_seen = ?
+			     usernames_json = ?, notes_json = ?, ip_addresses_json = ?, data_json = ?
 			 WHERE id = ? AND server_id = ?`,
-			latestUsername, string(uBytes), string(nBytes), string(ipBytes), string(dBytes), nowMs, playerID, serverID,
+			latestUsername, string(uBytes), string(nBytes), string(ipBytes), string(dBytes), playerID, serverID,
 		); updErr != nil {
 			return updErr
 		}
 	}
 
-	// Upsert punishments into punishments table
+	// Populate player_ips index for alt-account linking
+	for _, ipEntry := range ips {
+		ipAddr, _ := ipEntry["ip"].(string)
+		if strings.TrimSpace(ipAddr) == "" {
+			ipAddr, _ = ipEntry["address"].(string)
+		}
+		ipAddr = strings.TrimSpace(ipAddr)
+		if ipAddr == "" {
+			continue
+		}
+		ts := parseTimestampMs(ipEntry["date"], nowMs)
+		_, _ = exec.ExecContext(ctx, `
+			INSERT INTO player_ips (server_id, player_id, minecraft_uuid, ip_address, first_seen, last_seen)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(server_id, player_id, ip_address) DO UPDATE SET last_seen = MAX(player_ips.last_seen, excluded.last_seen)`,
+			serverID, playerID, uuid, ipAddr, ts, ts,
+		)
+	}
+
+	// Upsert punishments into punishments table (tenant-scoped IDs prevent multi-tenant PK collision)
 	playerName := extractUsername(usernames)
 	for _, p := range punishments {
-		pID, _ := p["id"].(string)
-		if strings.TrimSpace(pID) == "" {
+		origID, _ := p["id"].(string)
+		origID = strings.TrimSpace(origID)
+		pID := origID
+		if pID == "" {
 			pID = httpx.NewID()
 		}
 		var exists int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM punishments WHERE server_id = ? AND id = ?`, serverID, pID).Scan(&exists); err == nil && exists > 0 {
-			continue
+		if origID != "" {
+			if err := exec.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM punishments WHERE server_id = ? AND (id = ? OR json_extract(data_json, '$.legacyId') = ?)`,
+				serverID, pID, origID,
+			).Scan(&exists); err == nil && exists > 0 {
+				continue
+			}
+			// Check global PK collision with another tenant
+			var globalExists int
+			if err := exec.QueryRowContext(ctx, `SELECT COUNT(*) FROM punishments WHERE id = ?`, pID).Scan(&globalExists); err == nil && globalExists > 0 {
+				pID = httpx.NewID()
+			}
 		}
 
 		typeStr, _ := p["type"].(string)
@@ -313,7 +369,17 @@ func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string,
 
 		var durPtr sql.NullInt64
 		var expPtr sql.NullInt64
-		if dur, ok := asInt64(p["duration"]); ok {
+		if until, ok := asInt64(p["until"]); ok && until > 0 {
+			expPtr = sql.NullInt64{Int64: until, Valid: true}
+			if until > startedAt {
+				durPtr = sql.NullInt64{Int64: until - startedAt, Valid: true}
+			}
+		} else if exp, ok := asInt64(p["expires"]); ok && exp > 0 {
+			expPtr = sql.NullInt64{Int64: exp, Valid: true}
+			if exp > startedAt {
+				durPtr = sql.NullInt64{Int64: exp - startedAt, Valid: true}
+			}
+		} else if dur, ok := asInt64(p["duration"]); ok {
 			durPtr = sql.NullInt64{Int64: dur, Valid: true}
 			if dur > 0 {
 				expPtr = sql.NullInt64{Int64: startedAt + dur, Valid: true}
@@ -335,6 +401,9 @@ func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string,
 				dataMap[k] = v
 			}
 		}
+		if origID != "" {
+			dataMap["legacyId"] = origID
+		}
 		dataMap["typeOrdinal"] = typeOrd
 		if startedAt > 0 {
 			dataMap["started"] = startedAt
@@ -352,13 +421,15 @@ func (s *Service) upsertPlayerRecord(ctx context.Context, serverID, uuid string,
 			pardoned = 1
 		}
 
-		_, _ = s.db.ExecContext(ctx,
-			`INSERT INTO punishments (id, server_id, player_id, player_uuid, player_username, type, punishment_type_id, reason, issuer_name, issued_at, expires_at, duration_ms, pardoned, notes_json, evidence_json, data_json, updated_at)
+		if _, err := exec.ExecContext(ctx,
+			`INSERT OR IGNORE INTO punishments (id, server_id, player_id, player_uuid, player_username, type, punishment_type_id, reason, issuer_name, issued_at, expires_at, duration_ms, pardoned, notes_json, evidence_json, data_json, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			pID, serverID, playerID, uuid, playerName, truncate(typeStr, MaxTypeLength), strconv.Itoa(typeOrd),
 			truncate(reason, MaxTextLength), truncate(issuerName, MaxUsernameLength),
 			issuedAt, expPtr, durPtr, pardoned, string(notesB), string(evB), string(dataB), nowMs,
-		)
+		); err != nil {
+			return err
+		}
 	}
 	return nil
 }

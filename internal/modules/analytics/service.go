@@ -367,12 +367,21 @@ func (s *Service) loadPunishmentTypeMaps(ctx context.Context, serverID string) (
 		return byOrd, byName
 	}
 
-	var parsed []struct {
+	type rawType struct {
 		ID      *int   `json:"id"`
 		Ordinal *int   `json:"ordinal"`
 		Name    string `json:"name"`
 	}
-	if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
+	var parsed []rawType
+	var wrapped struct {
+		PunishmentTypes []rawType `json:"punishmentTypes"`
+		Types           []rawType `json:"types"`
+	}
+	if json.Unmarshal([]byte(dataJSON), &wrapped) == nil && len(wrapped.PunishmentTypes) > 0 {
+		parsed = wrapped.PunishmentTypes
+	} else if len(wrapped.Types) > 0 {
+		parsed = wrapped.Types
+	} else if err := json.Unmarshal([]byte(dataJSON), &parsed); err != nil || len(parsed) == 0 {
 		return byOrd, byName
 	}
 

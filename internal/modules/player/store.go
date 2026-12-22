@@ -26,10 +26,15 @@ var (
 )
 
 const (
-	dataMetaStarted           = "_started"
-	dataMetaTypeOrdinal       = "_typeOrdinal"
-	dataMetaModifications     = "_modifications"
-	dataMetaAttachedTicketIds = "_attachedTicketIds"
+	dataMetaStarted           = "started"
+	dataMetaTypeOrdinal       = "typeOrdinal"
+	dataMetaModifications     = "modifications"
+	dataMetaAttachedTicketIds = "attachedTicketIds"
+
+	legacyMetaStarted           = "_started"
+	legacyMetaTypeOrdinal       = "_typeOrdinal"
+	legacyMetaModifications     = "_modifications"
+	legacyMetaAttachedTicketIds = "_attachedTicketIds"
 )
 
 type Store struct {
@@ -1009,24 +1014,34 @@ func scanPunishmentRow(scanner interface{ Scan(...any) error }) (*Punishment, er
 	pun.Evidence = decodePunishmentEvidence(evJSON)
 	rawData := decodeMap(dataJSON)
 
+	pickMeta := func(canonical, legacy string) (any, bool) {
+		if v, ok := rawData[canonical]; ok && v != nil {
+			return v, true
+		}
+		if v, ok := rawData[legacy]; ok && v != nil {
+			return v, true
+		}
+		return nil, false
+	}
+
 	if ord, err := strconv.Atoi(strings.TrimSpace(typeIDStr)); err == nil {
 		pun.TypeOrdinal = ord
-	} else if v, ok := rawData[dataMetaTypeOrdinal]; ok {
+	} else if v, ok := pickMeta(dataMetaTypeOrdinal, legacyMetaTypeOrdinal); ok {
 		if n, ok2 := asInt64(v); ok2 {
 			pun.TypeOrdinal = int(n)
 		}
 	}
-	if v, ok := rawData[dataMetaStarted]; ok && v != nil {
+	if v, ok := pickMeta(dataMetaStarted, legacyMetaStarted); ok {
 		if ms, ok2 := parseFlexibleTimeMs(v); ok2 {
 			pun.StartedMs = &ms
 		}
 	}
-	if v, ok := rawData[dataMetaModifications]; ok && v != nil {
+	if v, ok := pickMeta(dataMetaModifications, legacyMetaModifications); ok {
 		pun.Modifications = decodeModsFromAny(v)
 	} else {
 		pun.Modifications = []PunishmentModification{}
 	}
-	if v, ok := rawData[dataMetaAttachedTicketIds]; ok && v != nil {
+	if v, ok := pickMeta(dataMetaAttachedTicketIds, legacyMetaAttachedTicketIds); ok {
 		pun.AttachedTicketIds = decodeStringsFromAny(v)
 	} else {
 		pun.AttachedTicketIds = []string{}
@@ -1036,6 +1051,10 @@ func scanPunishmentRow(scanner interface{ Scan(...any) error }) (*Punishment, er
 	delete(rawData, dataMetaTypeOrdinal)
 	delete(rawData, dataMetaModifications)
 	delete(rawData, dataMetaAttachedTicketIds)
+	delete(rawData, legacyMetaStarted)
+	delete(rawData, legacyMetaTypeOrdinal)
+	delete(rawData, legacyMetaModifications)
+	delete(rawData, legacyMetaAttachedTicketIds)
 
 	if reasonCol != "" {
 		if _, exists := rawData[PunishmentKeyReason]; !exists {
@@ -1783,7 +1802,28 @@ func (s *Store) ResolveIssuerName(ctx context.Context, serverID, issuerID, fallb
 	return "Console"
 }
 
-func (s *Store) GetActiveStaffMembers(ctx context.Context, serverID, adminEmail string, onlinePlayerIPs map[string]string) ([]map[string]any, error) {
+func (s *Store) ResolvePanelActor(ctx context.Context, serverID, adminEmail, sessionEmail string) (staffID, staffName string) {
+	em := strings.ToLower(strings.TrimSpace(sessionEmail))
+	if em == "" {
+		return "", "Staff"
+	}
+	var id, uname string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT id, username FROM staff WHERE server_id = ? AND LOWER(email) = ? LIMIT 1`,
+		serverID, em,
+	).Scan(&id, &uname); err == nil && (id != "" || uname != "") {
+		if strings.TrimSpace(uname) == "" {
+			uname = strings.Split(em, "@")[0]
+		}
+		return id, uname
+	}
+	if adminEmail != "" && strings.EqualFold(adminEmail, em) {
+		return "super-admin", strings.Split(em, "@")[0]
+	}
+	return "", strings.Split(em, "@")[0]
+}
+
+func (s *Store) GetActiveStaffMembers(ctx context.Context, serverID, adminEmail string, onlinePlayerIPs map[string]string, superAdminPerms []string) ([]map[string]any, error) {
 	rolePerms := make(map[string]struct {
 		name  string
 		perms []string
@@ -1827,15 +1867,22 @@ func (s *Store) GetActiveStaffMembers(ctx context.Context, serverID, adminEmail 
 		if err := rows.Scan(&id, &email, &uname, &roleID, &mcUUID, &mcUname, &sessIP, &sessExp); err != nil {
 			return nil, err
 		}
-		if adminEmail != "" && strings.EqualFold(email, adminEmail) {
+		isSuper := adminEmail != "" && strings.EqualFold(email, adminEmail)
+		if isSuper {
 			roleID = "super-admin"
 		}
 		rl := rolePerms[roleID]
 		perms := rl.perms
+		roleName := rl.name
+		if isSuper {
+			roleName = "Super Admin"
+			if len(superAdminPerms) > 0 {
+				perms = superAdminPerms
+			}
+		}
 		if perms == nil {
 			perms = []string{}
 		}
-		roleName := rl.name
 		if roleName == "" {
 			roleName = roleID
 		}
@@ -1887,7 +1934,7 @@ func (s *Store) CollectAndClearPending2FA(ctx context.Context, serverID string) 
 func (s *Store) GetActiveMigrationTask(ctx context.Context, serverID string) map[string]any {
 	var taskID, typ string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT task_id, type FROM migrations WHERE server_id = ? AND status IN ('PENDING', 'RUNNING', 'IN_PROGRESS') ORDER BY started_at DESC LIMIT 1`,
+		`SELECT task_id, type FROM migrations WHERE server_id = ? AND status IN ('building_json', 'PENDING', 'RUNNING', 'IN_PROGRESS') ORDER BY started_at DESC LIMIT 1`,
 		serverID,
 	).Scan(&taskID, &typ)
 	if err != nil || taskID == "" {

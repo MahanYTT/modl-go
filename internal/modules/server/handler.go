@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"regexp"
@@ -19,7 +20,25 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-var subdomainRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+var subdomainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{1,48}[a-z0-9])?$`)
+
+var reservedSubdomains = map[string]bool{
+	"admin": true, "api": true, "app": true, "assets": true, "auth": true,
+	"beta": true, "billing": true, "blog": true, "cdn": true, "dashboard": true,
+	"dev": true, "docs": true, "ftp": true, "help": true, "home": true,
+	"internal": true, "localhost": true, "login": true, "mail": true, "media": true,
+	"modl": true, "ns1": true, "ns2": true, "panel": true, "portal": true,
+	"public": true, "realtime": true, "register": true, "root": true, "server": true,
+	"settings": true, "smtp": true, "staging": true, "static": true, "status": true,
+	"support": true, "system": true, "test": true, "www": true,
+}
+
+func isValidSubdomain(norm string) bool {
+	if len(norm) < 3 || len(norm) > 50 || reservedSubdomains[norm] {
+		return false
+	}
+	return subdomainRe.MatchString(norm)
+}
 
 type SessionCreator interface {
 	CreateSession(ctx context.Context, serverID, email, ip, ua string) (*models.AuthSession, error)
@@ -72,7 +91,6 @@ func (h *Handler) RegisterPublicRoutes(r chi.Router) {
 
 func (h *Handler) BootstrapIfConfigured(ctx context.Context) (*models.Server, error) {
 	if h.cfg.BootstrapAdminEmail == "" && h.cfg.BootstrapDomain == "" && h.cfg.BootstrapServerName == "" {
-		// Check if any server exists; if not and SingleTenant, log hint
 		srv, _ := h.GetDefault(ctx)
 		return srv, nil
 	}
@@ -99,15 +117,16 @@ func (h *Handler) BootstrapIfConfigured(ctx context.Context) (*models.Server, er
 	if apiKey == "" {
 		apiKey = httpx.RandomAPIKey()
 	}
-	srv, err := h.createServer(ctx, name, domain, adminEmail, apiKey, true)
+	srv, err := h.createServer(ctx, name, domain, adminEmail, apiKey, true, false)
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("[BOOTSTRAP] Created default server name=%q domain=%q admin=%q api_key=%s", srv.ServerName, srv.CustomDomain, srv.AdminEmail, srv.APIKey)
+	log.Printf("[BOOTSTRAP] Created default server name=%q domain=%q admin=%q api_key=%s",
+		srv.ServerName, srv.CustomDomain, srv.AdminEmail, httpx.MaskSecret(srv.APIKey))
 	return srv, nil
 }
 
-func (h *Handler) createServer(ctx context.Context, serverName, customDomain, adminEmail, apiKey string, verified bool) (*models.Server, error) {
+func (h *Handler) createServer(ctx context.Context, serverName, customDomain, adminEmail, apiKey string, verified, issueCLIToken bool) (*models.Server, error) {
 	now := httpx.NowMs()
 	if apiKey == "" {
 		apiKey = httpx.RandomAPIKey()
@@ -115,6 +134,10 @@ func (h *Handler) createServer(ctx context.Context, serverName, customDomain, ad
 	verifToken := ""
 	if !verified {
 		verifToken = httpx.RandomToken(32)
+	}
+	cliToken := ""
+	if issueCLIToken {
+		cliToken = httpx.RandomToken(24)
 	}
 	srv := &models.Server{
 		ID:                     httpx.NewID(),
@@ -124,7 +147,7 @@ func (h *Handler) createServer(ctx context.Context, serverName, customDomain, ad
 		EmailVerified:          verified,
 		EmailVerificationToken: verifToken,
 		ProvisioningStatus:     "COMPLETED",
-		CLISetupToken:          httpx.RandomToken(24),
+		CLISetupToken:          cliToken,
 		APIKey:                 apiKey,
 		CreatedAt:              now,
 		UpdatedAt:              now,
@@ -183,7 +206,6 @@ func (h *Handler) GetByDomain(ctx context.Context, domain string) (*models.Serve
 	if norm == "" {
 		return nil, sql.ErrNoRows
 	}
-	// Match exact custom_domain, custom_domain_override, or subdomain prefix before "." + ModlDomain
 	row := h.db.QueryRowContext(ctx,
 		`SELECT `+serverSelectCols+` FROM servers WHERE LOWER(custom_domain) = ? OR LOWER(custom_domain_override) = ? LIMIT 1`,
 		norm, norm,
@@ -216,6 +238,21 @@ func (h *Handler) GetDefault(ctx context.Context) (*models.Server, error) {
 	return scanServer(row)
 }
 
+func (h *Handler) registrationAllowed(ctx context.Context) bool {
+	if !h.cfg.SingleTenant || h.cfg.AllowPublicRegistration {
+		return true
+	}
+	existing, _ := h.GetDefault(ctx)
+	return existing == nil
+}
+
+func (h *Handler) publicScheme() string {
+	if h.cfg != nil && !h.cfg.CookieSecure {
+		return "http"
+	}
+	return "https"
+}
+
 func (h *Handler) getProvisioningStatus(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	if srv == nil {
@@ -243,26 +280,36 @@ func (h *Handler) legacyCheckGone(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) registerWeb(w http.ResponseWriter, r *http.Request) {
+	if !h.registrationAllowed(r.Context()) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Public registration is disabled")
+		return
+	}
 	var req modlv1.PublicRegistrationRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !h.isAvailable(r.Context(), req.Email, req.ServerName, req.CustomDomain) {
+	normDomain := httpx.NormalizeServerDomain(req.CustomDomain)
+	if !isValidSubdomain(normDomain) {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or reserved subdomain")
+		return
+	}
+	if !h.isAvailable(r.Context(), req.Email, req.ServerName, normDomain) {
 		httpx.WriteError(w, r, http.StatusConflict, "Server name, domain, or email is already registered")
 		return
 	}
-	// In self-hosted mode without SMTP, auto-verify immediately so the user can proceed cleanly
 	autoVerify := !h.mailer.IsConfigured()
-	srv, err := h.createServer(r.Context(), req.ServerName, req.CustomDomain, req.Email, "", autoVerify)
+	srv, err := h.createServer(r.Context(), req.ServerName, normDomain, req.Email, "", autoVerify, false)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusConflict, "Failed to register server")
 		return
 	}
 	if !autoVerify {
-		verifyURL := fmt.Sprintf("https://%s/verify?token=%s", h.cfg.ModlDomain, srv.EmailVerificationToken)
+		verifyURL := fmt.Sprintf("%s://%s/verify-email?token=%s", h.publicScheme(), h.cfg.ModlDomain, srv.EmailVerificationToken)
+		escName := html.EscapeString(srv.ServerName)
+		escURL := html.EscapeString(verifyURL)
 		_ = h.mailer.Send(srv.AdminEmail, "Verify your modl server registration",
-			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", srv.ServerName, verifyURL, verifyURL))
+			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", escName, escURL, escURL))
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PublicRegistrationResponse{
 		Success: true,
@@ -272,25 +319,36 @@ func (h *Handler) registerWeb(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) registerCLI(w http.ResponseWriter, r *http.Request) {
+	if !h.registrationAllowed(r.Context()) {
+		httpx.WriteError(w, r, http.StatusForbidden, "Public registration is disabled")
+		return
+	}
 	var req modlv1.CliRegistrationRequest
 	if err := httpx.ReadProto(r, &req); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !h.isAvailable(r.Context(), req.Email, req.ServerName, req.CustomDomain) {
+	normDomain := httpx.NormalizeServerDomain(req.CustomDomain)
+	if !isValidSubdomain(normDomain) {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or reserved subdomain")
+		return
+	}
+	if !h.isAvailable(r.Context(), req.Email, req.ServerName, normDomain) {
 		httpx.WriteError(w, r, http.StatusConflict, "Server name, domain, or email is already registered")
 		return
 	}
 	autoVerify := !h.mailer.IsConfigured()
-	srv, err := h.createServer(r.Context(), req.ServerName, req.CustomDomain, req.Email, "", autoVerify)
+	srv, err := h.createServer(r.Context(), req.ServerName, normDomain, req.Email, "", autoVerify, true)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusConflict, "Failed to register server")
 		return
 	}
 	if !autoVerify {
-		verifyURL := fmt.Sprintf("https://%s/verify?token=%s", h.cfg.ModlDomain, srv.EmailVerificationToken)
+		verifyURL := fmt.Sprintf("%s://%s/verify-email?token=%s", h.publicScheme(), h.cfg.ModlDomain, srv.EmailVerificationToken)
+		escName := html.EscapeString(srv.ServerName)
+		escURL := html.EscapeString(verifyURL)
 		_ = h.mailer.Send(srv.AdminEmail, "Verify your modl server registration",
-			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", srv.ServerName, verifyURL, verifyURL))
+			fmt.Sprintf("<p>Click to verify <b>%s</b>:</p><p><a href=\"%s\">%s</a></p>", escName, escURL, escURL))
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.CliRegistrationResponse{
 		Success:    true,
@@ -314,11 +372,12 @@ func (h *Handler) verifyEmailPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) verifyEmailInternal(w http.ResponseWriter, r *http.Request, token string) {
-	if strings.TrimSpace(token) == "" {
+	token = strings.TrimSpace(token)
+	if token == "" {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Missing verification token")
 		return
 	}
-	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE email_verification_token = ? LIMIT 1`, token)
+	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE email_verification_token = ? AND email_verification_token != '' LIMIT 1`, token)
 	srv, err := scanServer(row)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired verification token")
@@ -356,12 +415,13 @@ func (h *Handler) setupStatusPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) setupStatusInternal(w http.ResponseWriter, r *http.Request, token string) {
-	if strings.TrimSpace(token) == "" {
+	token = strings.TrimSpace(token)
+	if token == "" {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Missing token")
 		return
 	}
 	row := h.db.QueryRowContext(r.Context(),
-		`SELECT `+serverSelectCols+` FROM servers WHERE provisioning_sign_in_token = ? OR email_verification_token = ? OR cli_setup_token = ? LIMIT 1`,
+		`SELECT `+serverSelectCols+` FROM servers WHERE (provisioning_sign_in_token = ? AND provisioning_sign_in_token != '') OR (email_verification_token = ? AND email_verification_token != '') OR (cli_setup_token = ? AND cli_setup_token != '') LIMIT 1`,
 		token, token, token,
 	)
 	srv, err := scanServer(row)
@@ -386,13 +446,21 @@ func (h *Handler) autoLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE provisioning_sign_in_token = ? LIMIT 1`, req.Token)
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired auto-login token")
+		return
+	}
+	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE provisioning_sign_in_token = ? AND provisioning_sign_in_token != '' LIMIT 1`, tok)
 	srv, err := scanServer(row)
 	if err != nil || srv.ProvisioningSignInTokenExp < httpx.NowMs() {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid or expired auto-login token")
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `UPDATE servers SET provisioning_sign_in_token = '', provisioning_sign_in_token_expires_at = NULL WHERE id = ?`, srv.ID)
+	if _, err := h.db.ExecContext(r.Context(), `UPDATE servers SET provisioning_sign_in_token = '', provisioning_sign_in_token_expires_at = NULL WHERE id = ?`, srv.ID); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to finalize login")
+		return
+	}
 	if h.sessions != nil {
 		sess, err := h.sessions.CreateSession(r.Context(), srv.ID, srv.AdminEmail, httpx.GetClientIP(r), r.UserAgent())
 		if err == nil {
@@ -413,7 +481,15 @@ func (h *Handler) cliSetupStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE cli_setup_token = ? LIMIT 1`, req.Token)
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
+		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.CliSetupStatusResponse{
+			Success: false,
+			Message: strPtr("Invalid or expired setup token."),
+		})
+		return
+	}
+	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE cli_setup_token = ? AND cli_setup_token != '' LIMIT 1`, tok)
 	srv, err := scanServer(row)
 	if err != nil {
 		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.CliSetupStatusResponse{
@@ -442,16 +518,39 @@ func (h *Handler) getAPIKeyFromToken(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	row := h.db.QueryRowContext(r.Context(), `SELECT `+serverSelectCols+` FROM servers WHERE provisioning_sign_in_token = ? OR cli_setup_token = ? LIMIT 1`, req.Token, req.Token)
-	srv, err := scanServer(row)
-	if err != nil {
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
 		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.RegistrationApiKeyResponse{
 			Success: false,
 			Message: strPtr("Invalid or expired token."),
 		})
 		return
 	}
-	panelURL := "https://" + srv.CustomDomain
+	row := h.db.QueryRowContext(r.Context(),
+		`SELECT `+serverSelectCols+` FROM servers WHERE (provisioning_sign_in_token = ? AND provisioning_sign_in_token != '') OR (cli_setup_token = ? AND cli_setup_token != '') LIMIT 1`,
+		tok, tok,
+	)
+	srv, err := scanServer(row)
+	if err != nil || !srv.EmailVerified {
+		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.RegistrationApiKeyResponse{
+			Success: false,
+			Message: strPtr("Invalid or expired token."),
+		})
+		return
+	}
+	if srv.ProvisioningSignInToken != "" && srv.ProvisioningSignInToken == tok {
+		if srv.ProvisioningSignInTokenExp < httpx.NowMs() {
+			httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.RegistrationApiKeyResponse{
+				Success: false,
+				Message: strPtr("Invalid or expired token."),
+			})
+			return
+		}
+		_, _ = h.db.ExecContext(r.Context(), `UPDATE servers SET provisioning_sign_in_token = '', provisioning_sign_in_token_expires_at = NULL WHERE id = ?`, srv.ID)
+	} else if srv.CLISetupToken == tok {
+		_, _ = h.db.ExecContext(r.Context(), `UPDATE servers SET cli_setup_token = '' WHERE id = ?`, srv.ID)
+	}
+	panelURL := h.publicScheme() + "://" + srv.CustomDomain
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.RegistrationApiKeyResponse{
 		Success:  true,
 		ApiKey:   &srv.APIKey,
@@ -479,8 +578,8 @@ func (h *Handler) checkAvailability(w http.ResponseWriter, r *http.Request) {
 	if req.CustomDomain != nil && strings.TrimSpace(*req.CustomDomain) != "" {
 		norm := httpx.NormalizeServerDomain(*req.CustomDomain)
 		var c int
-		_ = h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM servers WHERE LOWER(custom_domain) = ?`, norm).Scan(&c)
-		subAvail = c == 0 && subdomainRe.MatchString(norm)
+		_ = h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM servers WHERE LOWER(custom_domain) = ? OR LOWER(custom_domain_override) = ?`, norm, norm).Scan(&c)
+		subAvail = c == 0 && isValidSubdomain(norm)
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.ServerAvailabilityResponse{
 		EmailAvailable:     emailAvail,
@@ -489,11 +588,12 @@ func (h *Handler) checkAvailability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) isAvailable(ctx context.Context, email, name, domain string) bool {
+func (h *Handler) isAvailable(ctx context.Context, emailAddr, name, domain string) bool {
 	var c int
 	_ = h.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM servers WHERE LOWER(custom_domain) = ? OR LOWER(server_name) = ?`,
-		httpx.NormalizeServerDomain(domain), strings.ToLower(strings.TrimSpace(name)),
+		`SELECT COUNT(*) FROM servers WHERE LOWER(custom_domain) = ? OR LOWER(custom_domain_override) = ? OR LOWER(server_name) = ? OR LOWER(admin_email) = ?`,
+		httpx.NormalizeServerDomain(domain), httpx.NormalizeServerDomain(domain),
+		strings.ToLower(strings.TrimSpace(name)), strings.ToLower(strings.TrimSpace(emailAddr)),
 	).Scan(&c)
 	return c == 0
 }

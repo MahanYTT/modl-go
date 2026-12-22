@@ -18,17 +18,20 @@ type Config struct {
 	ModlDomain         string
 	CookieDomain       string
 	CookieSecure       bool
-	DevelopmentMode    bool
-	DevServerDomain    string
-	SingleTenant       bool
-	TrustProxyHeaders  bool
-	ClientIPHeader     string
-	TrustedProxyCount  int
-	AuthCodeHashSecret string
-	SessionCookieName  string
-	SessionDurationSec int64
-	CORSAppDomains     []string
-	CORSSystemOrigins  []string
+	DevelopmentMode             bool
+	DevServerDomain             string
+	SingleTenant                bool
+	AllowPublicRegistration     bool
+	RateLimitEnabled            bool
+	TrustProxyHeaders           bool
+	ClientIPHeader              string
+	TrustedProxyCount           int
+	AuthCodeHashSecret          string
+	AuthCodeHashSecretEphemeral bool
+	SessionCookieName           string
+	SessionDurationSec          int64
+	CORSAppDomains              []string
+	CORSSystemOrigins           []string
 
 	SMTPHost     string
 	SMTPPort     int
@@ -54,34 +57,53 @@ func Load() *Config {
 
 	devMode := getBool("MODL_DEVELOPMENT_MODE", false)
 	modlDomain := getEnv("MODL_DOMAIN", "localhost")
-	cookieSecureDefault := !devMode && modlDomain != "localhost" && !strings.HasPrefix(modlDomain, "localhost:")
+	isLocalDomain := modlDomain == "localhost" || strings.HasPrefix(modlDomain, "localhost:") || modlDomain == "127.0.0.1"
+	cookieSecureDefault := !devMode && !isLocalDomain
+	singleTenant := getBool("MODL_SINGLE_TENANT", true)
+
+	cookieSecure := cookieSecureDefault
+	if strings.TrimSpace(os.Getenv("MODL_COOKIE_SECURE")) != "" {
+		cookieSecure = getBool("MODL_COOKIE_SECURE", cookieSecureDefault)
+	} else if strings.TrimSpace(os.Getenv("SESSION_COOKIE_SECURE")) != "" {
+		cookieSecure = getBool("SESSION_COOKIE_SECURE", cookieSecureDefault)
+	}
 
 	secret := getEnv("MODL_AUTH_CODE_HASH_SECRET", "")
+	secretEphemeral := false
 	if secret == "" {
 		b := make([]byte, 32)
 		_, _ = rand.Read(b)
 		secret = hex.EncodeToString(b)
+		secretEphemeral = true
+	}
+
+	defaultSystemOrigins := ""
+	if devMode || isLocalDomain {
+		defaultSystemOrigins = "http://localhost:5173,http://localhost:8080"
 	}
 
 	return &Config{
-		Port:                getEnv("PORT", "8080"),
-		DBPath:              getEnv("MODL_DB_PATH", "modl.db"),
-		StorageDir:          getEnv("MODL_STORAGE_DIR", "storage"),
-		PanelDistDir:        getEnv("MODL_PANEL_DIST_DIR", ""),
-		ModlDomain:          modlDomain,
-		CookieDomain:        getEnv("MODL_COOKIE_DOMAIN", ""),
-		CookieSecure:        getBool("MODL_COOKIE_SECURE", cookieSecureDefault),
-		DevelopmentMode:     devMode,
-		DevServerDomain:     getEnv("MODL_DEV_SERVER_DOMAIN", ""),
-		SingleTenant:        getBool("MODL_SINGLE_TENANT", true),
-		TrustProxyHeaders:   getBool("MODL_TRUST_PROXY_HEADERS", false),
-		ClientIPHeader:      getEnv("MODL_CLIENT_IP_HEADER", ""),
-		TrustedProxyCount:   getInt("MODL_TRUSTED_PROXY_COUNT", 1),
-		AuthCodeHashSecret:  secret,
-		SessionCookieName:   getEnv("MODL_SESSION_COOKIE_NAME", "MODL_SESSION"),
-		SessionDurationSec:  getInt64("MODL_AUTH_SESSION_DURATION_SECONDS", 14*24*60*60),
-		CORSAppDomains:      splitCSV(getEnv("MODL_CORS_APP_DOMAINS", modlDomain)),
-		CORSSystemOrigins:   splitCSV(getEnv("MODL_CORS_SYSTEM_ORIGINS", "http://localhost:5173,http://localhost:8080")),
+		Port:                        getEnv("PORT", "8080"),
+		DBPath:                      getEnv("MODL_DB_PATH", "modl.db"),
+		StorageDir:                  getEnv("MODL_STORAGE_DIR", "storage"),
+		PanelDistDir:                getEnv("MODL_PANEL_DIST_DIR", ""),
+		ModlDomain:                  modlDomain,
+		CookieDomain:                getEnv("MODL_COOKIE_DOMAIN", ""),
+		CookieSecure:                cookieSecure,
+		DevelopmentMode:             devMode,
+		DevServerDomain:             getEnv("MODL_DEV_SERVER_DOMAIN", ""),
+		SingleTenant:                singleTenant,
+		AllowPublicRegistration:     getBool("MODL_ALLOW_PUBLIC_REGISTRATION", !singleTenant),
+		RateLimitEnabled:            getBool("MODL_RATE_LIMIT_ENABLED", true),
+		TrustProxyHeaders:           getBool("MODL_TRUST_PROXY_HEADERS", false),
+		ClientIPHeader:              getEnv("MODL_CLIENT_IP_HEADER", ""),
+		TrustedProxyCount:           getInt("MODL_TRUSTED_PROXY_COUNT", 1),
+		AuthCodeHashSecret:          secret,
+		AuthCodeHashSecretEphemeral: secretEphemeral,
+		SessionCookieName:           getEnv("MODL_SESSION_COOKIE_NAME", "MODL_SESSION"),
+		SessionDurationSec:          getInt64("MODL_AUTH_SESSION_DURATION_SECONDS", 14*24*60*60),
+		CORSAppDomains:              splitCSV(getEnv("MODL_CORS_APP_DOMAINS", modlDomain)),
+		CORSSystemOrigins:           splitCSV(getEnv("MODL_CORS_SYSTEM_ORIGINS", defaultSystemOrigins)),
 		SMTPHost:            getEnv("SMTP_HOST", ""),
 		SMTPPort:            getInt("SMTP_PORT", 587),
 		SMTPUsername:        getEnv("SMTP_USERNAME", ""),

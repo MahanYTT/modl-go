@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -17,21 +16,40 @@ import (
 	"modl-go/internal/httpx"
 	"modl-go/internal/models"
 	"modl-go/internal/modules/role"
+	"modl-go/internal/realtime"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+const sessionRefreshThresholdMs = 10 * 60 * 1000
+
 type Handler struct {
 	db     *sql.DB
 	cfg    *config.Config
 	mailer *email.Sender
 	roles  *role.Handler
+	hub    *realtime.Hub
 }
 
 func NewHandler(db *sql.DB, cfg *config.Config, mailer *email.Sender, roles *role.Handler) *Handler {
 	return &Handler{db: db, cfg: cfg, mailer: mailer, roles: roles}
+}
+
+func (h *Handler) SetHub(hub *realtime.Hub) {
+	h.hub = hub
+}
+
+func (h *Handler) IsAuthorizedForServer(ctx context.Context, srv *models.Server, emailAddr string) bool {
+	if h.roles == nil || srv == nil {
+		return true
+	}
+	return h.roles.IsAuthorizedEmail(ctx, srv, emailAddr)
+}
+
+func (h *Handler) RevokeToken(ctx context.Context, serverID, token string) {
+	_, _ = h.db.ExecContext(ctx, `DELETE FROM sessions WHERE server_id = ? AND id = ?`, serverID, token)
 }
 
 func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
@@ -61,6 +79,7 @@ func (h *Handler) RegisterPanelAuthRoutes(r chi.Router) {
 
 func (h *Handler) CreateSession(ctx context.Context, serverID, emailAddr, ip, ua string) (*models.AuthSession, error) {
 	now := httpx.NowMs()
+	pubID := httpx.NewID()
 	sess := &models.AuthSession{
 		ID:        httpx.RandomToken(32),
 		ServerID:  serverID,
@@ -71,9 +90,9 @@ func (h *Handler) CreateSession(ctx context.Context, serverID, emailAddr, ip, ua
 		UserAgent: ua,
 	}
 	_, err := h.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, server_id, email, created_at, expires_at, ip_address, user_agent)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		sess.ID, sess.ServerID, sess.Email, sess.CreatedAt, sess.ExpiresAt, sess.IPAddress, sess.UserAgent,
+		INSERT INTO sessions (id, public_id, server_id, email, created_at, expires_at, ip_address, user_agent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, pubID, sess.ServerID, sess.Email, sess.CreatedAt, sess.ExpiresAt, sess.IPAddress, sess.UserAgent,
 	)
 	if err != nil {
 		return nil, err
@@ -93,8 +112,10 @@ func (h *Handler) FindAndRefresh(ctx context.Context, serverID, token string) (*
 		return nil, err
 	}
 	newExp := now + h.cfg.SessionDurationSec*1000
-	_, _ = h.db.ExecContext(ctx, `UPDATE sessions SET expires_at = ? WHERE id = ?`, newExp, s.ID)
-	s.ExpiresAt = newExp
+	if newExp-s.ExpiresAt >= sessionRefreshThresholdMs {
+		_, _ = h.db.ExecContext(ctx, `UPDATE sessions SET expires_at = ? WHERE id = ?`, newExp, s.ID)
+		s.ExpiresAt = newExp
+	}
 	return &s, nil
 }
 
@@ -110,12 +131,15 @@ func (h *Handler) sendEmailCode(w http.ResponseWriter, r *http.Request) {
 		code := httpx.GenerateNumericCode(6)
 		hash := httpx.HashOneTimeCode(code, h.cfg.AuthCodeHashSecret)
 		exp := time.Now().Add(5 * time.Minute).UnixMilli()
-		_, _ = h.db.ExecContext(r.Context(), `
+		if _, err := h.db.ExecContext(r.Context(), `
 			INSERT INTO auth_codes (server_id, email, code_hash, failed_attempts, expires_at)
 			VALUES (?, ?, ?, 0, ?)
 			ON CONFLICT(server_id, email) DO UPDATE SET code_hash=excluded.code_hash, failed_attempts=0, expires_at=excluded.expires_at`,
 			srv.ID, em, hash, exp,
-		)
+		); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to issue verification code")
+			return
+		}
 		_ = h.mailer.SendAuthCode(em, srv.ServerName, code)
 	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{
@@ -147,7 +171,15 @@ func (h *Handler) verifyEmailCode(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{Success: false, Message: "Invalid verification code"})
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM auth_codes WHERE server_id = ? AND email = ?`, srv.ID, em)
+	if !h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
+		_, _ = h.db.ExecContext(r.Context(), `DELETE FROM auth_codes WHERE server_id = ? AND email = ?`, srv.ID, em)
+		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{Success: false, Message: "Account is no longer authorized"})
+		return
+	}
+	if _, err := h.db.ExecContext(r.Context(), `DELETE FROM auth_codes WHERE server_id = ? AND email = ?`, srv.ID, em); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to consume verification code")
+		return
+	}
 
 	sess, err := h.CreateSession(r.Context(), srv.ID, em, httpx.GetClientIP(r), r.UserAgent())
 	if err != nil {
@@ -163,10 +195,14 @@ func (h *Handler) verifyEmailCode(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
+	curEmail := httpx.GetSessionEmail(r)
 	for _, c := range r.Cookies() {
 		if c.Name == h.cfg.SessionCookieName && c.Value != "" && srv != nil {
 			_, _ = h.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND id = ?`, srv.ID, c.Value)
 		}
+	}
+	if h.hub != nil && srv != nil && curEmail != "" {
+		h.hub.DisconnectEmail(srv.ID, curEmail)
 	}
 	httpx.WriteExpiredSessionCookies(w, h.cfg)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{Success: true, Message: "Logged out successfully"})
@@ -227,19 +263,62 @@ func (h *Handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	normEmail := strings.ToLower(strings.TrimSpace(emailAddr))
+	now := httpx.NowMs()
+
+	var exists int
+	_ = h.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM staff WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, normEmail).Scan(&exists)
+	if exists == 0 && h.roles.IsSuperAdmin(srv, emailAddr) {
+		uname := strings.Split(normEmail, "@")[0]
+		if req.Username != nil && strings.TrimSpace(*req.Username) != "" {
+			uname = strings.TrimSpace(*req.Username)
+		}
+		lang := "en"
+		if req.Language != nil && strings.TrimSpace(*req.Language) != "" {
+			lang = strings.TrimSpace(*req.Language)
+		}
+		df := "MM/dd/yyyy"
+		if req.DateFormat != nil && strings.TrimSpace(*req.DateFormat) != "" {
+			df = strings.TrimSpace(*req.DateFormat)
+		}
+		if _, err := h.db.ExecContext(r.Context(), `
+			INSERT OR IGNORE INTO staff (id, server_id, email, username, role_id, language, date_format, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			httpx.NewID(), srv.ID, normEmail, uname, role.SuperAdminRoleID, lang, df, now, now,
+		); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update profile")
+			return
+		}
+		h.getCurrentUser(w, r)
+		return
+	}
+
 	if req.Username != nil {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE staff SET username = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
-			strings.TrimSpace(*req.Username), httpx.NowMs(), srv.ID, strings.ToLower(emailAddr))
+		if _, err := h.db.ExecContext(r.Context(), `UPDATE staff SET username = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
+			strings.TrimSpace(*req.Username), now, srv.ID, normEmail); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update profile")
+			return
+		}
 	}
 	if req.Language != nil {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE staff SET language = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
-			strings.TrimSpace(*req.Language), httpx.NowMs(), srv.ID, strings.ToLower(emailAddr))
+		if _, err := h.db.ExecContext(r.Context(), `UPDATE staff SET language = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
+			strings.TrimSpace(*req.Language), now, srv.ID, normEmail); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update profile")
+			return
+		}
 	}
 	if req.DateFormat != nil {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE staff SET date_format = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
-			strings.TrimSpace(*req.DateFormat), httpx.NowMs(), srv.ID, strings.ToLower(emailAddr))
+		if _, err := h.db.ExecContext(r.Context(), `UPDATE staff SET date_format = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`,
+			strings.TrimSpace(*req.DateFormat), now, srv.ID, normEmail); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update profile")
+			return
+		}
 	}
 	h.getCurrentUser(w, r)
+}
+
+func emailChangeCodeKey(curEmail, newEmail string) string {
+	return "change:" + strings.ToLower(strings.TrimSpace(curEmail)) + "->" + strings.ToLower(strings.TrimSpace(newEmail))
 }
 
 func (h *Handler) sendEmailChangeCode(w http.ResponseWriter, r *http.Request) {
@@ -255,15 +334,31 @@ func (h *Handler) sendEmailChangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newEmail := strings.ToLower(strings.TrimSpace(req.NewEmail))
+	if newEmail == "" || !strings.Contains(newEmail, "@") {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid email address")
+		return
+	}
+	if strings.EqualFold(curEmail, newEmail) {
+		httpx.WriteError(w, r, http.StatusBadRequest, "New email matches current email")
+		return
+	}
+	if h.roles.IsAuthorizedEmail(r.Context(), srv, newEmail) {
+		httpx.WriteError(w, r, http.StatusConflict, "Email address is already in use")
+		return
+	}
 	code := httpx.GenerateNumericCode(6)
 	hash := httpx.HashOneTimeCode(code, h.cfg.AuthCodeHashSecret)
 	exp := time.Now().Add(5 * time.Minute).UnixMilli()
-	_, _ = h.db.ExecContext(r.Context(), `
+	key := emailChangeCodeKey(curEmail, newEmail)
+	if _, err := h.db.ExecContext(r.Context(), `
 		INSERT INTO auth_codes (server_id, email, code_hash, failed_attempts, expires_at)
 		VALUES (?, ?, ?, 0, ?)
 		ON CONFLICT(server_id, email) DO UPDATE SET code_hash=excluded.code_hash, failed_attempts=0, expires_at=excluded.expires_at`,
-		srv.ID, "change:"+newEmail, hash, exp,
-	)
+		srv.ID, key, hash, exp,
+	); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to issue verification code")
+		return
+	}
 	_ = h.mailer.SendAuthCode(newEmail, srv.ServerName, code)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{Success: true, Message: "Verification code sent"})
 }
@@ -281,19 +376,68 @@ func (h *Handler) updateEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newEmail := strings.ToLower(strings.TrimSpace(req.NewEmail))
+	if newEmail == "" || !strings.Contains(newEmail, "@") {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid email address")
+		return
+	}
+	if !strings.EqualFold(curEmail, newEmail) && h.roles.IsAuthorizedEmail(r.Context(), srv, newEmail) {
+		httpx.WriteError(w, r, http.StatusConflict, "Email address is already in use")
+		return
+	}
+
+	key := emailChangeCodeKey(curEmail, newEmail)
 	var hash string
+	var attempts int
 	var exp int64
-	err := h.db.QueryRowContext(r.Context(), `SELECT code_hash, expires_at FROM auth_codes WHERE server_id = ? AND email = ?`, srv.ID, "change:"+newEmail).Scan(&hash, &exp)
-	if err != nil || exp < httpx.NowMs() || !httpx.VerifyOneTimeCode(strings.TrimSpace(req.Code), hash, h.cfg.AuthCodeHashSecret) {
+	err := h.db.QueryRowContext(r.Context(),
+		`SELECT code_hash, failed_attempts, expires_at FROM auth_codes WHERE server_id = ? AND email = ?`,
+		srv.ID, key,
+	).Scan(&hash, &attempts, &exp)
+	if err != nil || exp < httpx.NowMs() || attempts >= 5 {
 		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.PanelAuthResponse{Success: false, Message: "Invalid or expired code"})
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM auth_codes WHERE server_id = ? AND email = ?`, srv.ID, "change:"+newEmail)
-	_, _ = h.db.ExecContext(r.Context(), `UPDATE staff SET email = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`, newEmail, httpx.NowMs(), srv.ID, strings.ToLower(curEmail))
-	if strings.EqualFold(srv.AdminEmail, curEmail) {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE servers SET admin_email = ?, updated_at = ? WHERE id = ?`, newEmail, httpx.NowMs(), srv.ID)
+	if !httpx.VerifyOneTimeCode(strings.TrimSpace(req.Code), hash, h.cfg.AuthCodeHashSecret) {
+		_, _ = h.db.ExecContext(r.Context(), `UPDATE auth_codes SET failed_attempts = failed_attempts + 1 WHERE server_id = ? AND email = ?`, srv.ID, key)
+		httpx.WriteProto(w, r, http.StatusBadRequest, &modlv1.PanelAuthResponse{Success: false, Message: "Invalid or expired code"})
+		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `UPDATE sessions SET email = ? WHERE server_id = ? AND LOWER(email) = ?`, newEmail, srv.ID, strings.ToLower(curEmail))
+
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update email")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	normCur := strings.ToLower(strings.TrimSpace(curEmail))
+	now := httpx.NowMs()
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM auth_codes WHERE server_id = ? AND email = ?`, srv.ID, key); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update email")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE staff SET email = ?, updated_at = ? WHERE server_id = ? AND LOWER(email) = ?`, newEmail, now, srv.ID, normCur); err != nil {
+		httpx.WriteError(w, r, http.StatusConflict, "Email address is already in use")
+		return
+	}
+	if strings.EqualFold(srv.AdminEmail, curEmail) {
+		if _, err := tx.ExecContext(r.Context(), `UPDATE servers SET admin_email = ?, updated_at = ? WHERE id = ?`, newEmail, now, srv.ID); err != nil {
+			httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update email")
+			return
+		}
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE sessions SET email = ? WHERE server_id = ? AND LOWER(email) = ?`, newEmail, srv.ID, normCur); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update email")
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE webauthn_credentials SET email = ?, user_handle = ? WHERE server_id = ? AND LOWER(email) = ?`, newEmail, newEmail, srv.ID, normCur); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update email")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to update email")
+		return
+	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{Success: true, Message: "Email updated successfully"})
 }
 
@@ -305,7 +449,7 @@ func (h *Handler) getSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := h.db.QueryContext(r.Context(), `
-		SELECT id, ip_address, user_agent, created_at, expires_at
+		SELECT id, public_id, ip_address, user_agent, created_at, expires_at
 		FROM sessions WHERE server_id = ? AND LOWER(email) = ? AND expires_at > ? ORDER BY created_at DESC`,
 		srv.ID, strings.ToLower(curSess.Email), httpx.NowMs())
 	if err != nil {
@@ -315,14 +459,13 @@ func (h *Handler) getSessions(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	var list []*modlv1.PanelSessionInfoResponse
 	for rows.Next() {
-		var id, ip, ua string
+		var id, pubID, ip, ua string
 		var created, exp int64
-		if rows.Scan(&id, &ip, &ua, &created, &exp) == nil {
+		if rows.Scan(&id, &pubID, &ip, &ua, &created, &exp) == nil {
 			cStr := time.UnixMilli(created).UTC().Format(time.RFC3339)
 			eStr := time.UnixMilli(exp).UTC().Format(time.RFC3339)
-			pubID := id
-			if len(pubID) > 12 {
-				pubID = pubID[:12]
+			if pubID == "" {
+				pubID = httpx.HashTokenSHA256(id)[:16]
 			}
 			list = append(list, &modlv1.PanelSessionInfoResponse{
 				Id:        pubID,
@@ -344,8 +487,41 @@ func (h *Handler) revokeSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{Success: false, Message: "Not authenticated"})
 		return
 	}
-	pubID := chi.URLParam(r, "publicId")
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND LOWER(email) = ? AND id LIKE ?`, srv.ID, strings.ToLower(emailAddr), pubID+"%")
+	pubID := strings.TrimSpace(chi.URLParam(r, "publicId"))
+	if len(pubID) < 8 || len(pubID) > 64 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid session ID")
+		return
+	}
+	res, err := h.db.ExecContext(r.Context(),
+		`DELETE FROM sessions WHERE server_id = ? AND LOWER(email) = ? AND public_id = ? AND public_id != ''`,
+		srv.ID, strings.ToLower(emailAddr), pubID)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to revoke session")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// Fallback for legacy rows created before public_id existed: match exact sha256 prefix
+		rows, qErr := h.db.QueryContext(r.Context(),
+			`SELECT id FROM sessions WHERE server_id = ? AND LOWER(email) = ? AND public_id = ''`,
+			srv.ID, strings.ToLower(emailAddr))
+		if qErr == nil {
+			var matchedID string
+			for rows.Next() {
+				var sid string
+				if rows.Scan(&sid) == nil && httpx.HashTokenSHA256(sid)[:16] == pubID {
+					matchedID = sid
+					break
+				}
+			}
+			_ = rows.Close()
+			if matchedID != "" {
+				_, _ = h.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND id = ?`, srv.ID, matchedID)
+			} else {
+				httpx.WriteError(w, r, http.StatusNotFound, "Session not found")
+				return
+			}
+		}
+	}
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{Success: true, Message: "Session revoked"})
 }
 
@@ -356,7 +532,13 @@ func (h *Handler) revokeAllSessions(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProto(w, r, http.StatusUnauthorized, &modlv1.PanelAuthResponse{Success: false, Message: "Not authenticated"})
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, strings.ToLower(emailAddr))
+	if _, err := h.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE server_id = ? AND LOWER(email) = ?`, srv.ID, strings.ToLower(emailAddr)); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to revoke sessions")
+		return
+	}
+	if h.hub != nil {
+		h.hub.DisconnectEmail(srv.ID, emailAddr)
+	}
 	httpx.WriteExpiredSessionCookies(w, h.cfg)
 	httpx.WriteProto(w, r, http.StatusOK, &modlv1.PanelAuthResponse{Success: true, Message: "All sessions revoked"})
 }
@@ -385,18 +567,55 @@ func (u *webAuthnUser) WebAuthnDisplayName() string                { return u.em
 func (u *webAuthnUser) WebAuthnCredentials() []webauthn.Credential { return u.creds }
 
 func (h *Handler) newWebAuthn(r *http.Request, srv *models.Server) (*webauthn.WebAuthn, error) {
-	rpID := httpx.NormalizeServerDomain(r.Host)
-	if origin := r.Header.Get("Origin"); origin != "" {
-		if oh := httpx.ExtractOriginHost(origin); oh != "" {
+	rpID := httpx.NormalizeServerDomain(srv.CustomDomainOverride)
+	if rpID == "" {
+		rpID = httpx.NormalizeServerDomain(srv.CustomDomain)
+	}
+	reqHost := httpx.NormalizeServerDomain(r.Host)
+	if reqHost != "" && (httpx.IsDevLocalhost(reqHost) && (h.cfg.DevelopmentMode || !h.cfg.CookieSecure)) {
+		rpID = reqHost
+	} else if rpID == "" {
+		rpID = reqHost
+	}
+	if rpID == "" {
+		rpID = "localhost"
+	}
+
+	originSet := make(map[string]bool)
+	addOrigin := func(o string) {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o != "" {
+			originSet[o] = true
+		}
+	}
+	addOrigin("https://" + rpID)
+	if !h.cfg.CookieSecure || h.cfg.DevelopmentMode || httpx.IsDevLocalhost(rpID) {
+		addOrigin("http://" + rpID)
+	}
+	if srv.CustomDomain != "" {
+		d := httpx.NormalizeServerDomain(srv.CustomDomain)
+		addOrigin("https://" + d)
+		if !h.cfg.CookieSecure || h.cfg.DevelopmentMode {
+			addOrigin("http://" + d)
+		}
+	}
+	if srv.CustomDomainOverride != "" {
+		d := httpx.NormalizeServerDomain(srv.CustomDomainOverride)
+		addOrigin("https://" + d)
+	}
+	// Only trust the incoming Origin header if it is already allowlisted by IsOriginAllowed
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && httpx.IsOriginAllowed(h.cfg, r, orig) {
+		addOrigin(orig)
+		if oh := httpx.ExtractOriginHost(orig); oh != "" && (oh == rpID || strings.HasSuffix(oh, "."+rpID)) {
+			// valid subdomain of rpID; keep rpID
+		} else if oh != "" && httpx.IsDevLocalhost(oh) && (h.cfg.DevelopmentMode || !h.cfg.CookieSecure) {
 			rpID = oh
 		}
 	}
-	if rpID == "" {
-		rpID = srv.CustomDomain
-	}
-	origins := []string{"https://" + rpID, "http://" + rpID}
-	if orig := r.Header.Get("Origin"); orig != "" {
-		origins = append(origins, orig)
+
+	origins := make([]string, 0, len(originSet))
+	for o := range originSet {
+		origins = append(origins, o)
 	}
 	return webauthn.New(&webauthn.Config{
 		RPDisplayName: srv.ServerName,
@@ -424,6 +643,26 @@ func (h *Handler) loadUserCreds(ctx context.Context, serverID, emailAddr string)
 	return out
 }
 
+func extractWebAuthnPayload(respRaw, credRaw json.RawMessage) string {
+	decodeField := func(raw json.RawMessage) string {
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			return ""
+		}
+		if strings.HasPrefix(trimmed, `"`) {
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				return strings.TrimSpace(s)
+			}
+		}
+		return trimmed
+	}
+	if p := decodeField(respRaw); p != "" {
+		return p
+	}
+	return decodeField(credRaw)
+}
+
 func (h *Handler) webauthnRegisterOptions(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	em := httpx.GetSessionEmail(r)
@@ -444,8 +683,11 @@ func (h *Handler) webauthnRegisterOptions(w http.ResponseWriter, r *http.Request
 	}
 	challengeID := httpx.NewID()
 	sessBytes, _ := json.Marshal(sessData)
-	_, _ = h.db.ExecContext(r.Context(), `INSERT INTO webauthn_challenges (id, server_id, challenge_json, email, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		challengeID, srv.ID, string(sessBytes), em, time.Now().Add(5*time.Minute).UnixMilli())
+	if _, err := h.db.ExecContext(r.Context(), `INSERT INTO webauthn_challenges (id, server_id, challenge_json, email, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		challengeID, srv.ID, string(sessBytes), strings.ToLower(em), time.Now().Add(5*time.Minute).UnixMilli()); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to create registration challenge")
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"challengeId": challengeID,
 		"options":     opts.Response,
@@ -462,30 +704,42 @@ func (h *Handler) webauthnRegisterVerify(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		ChallengeID string          `json:"challengeId"`
 		Name        string          `json:"name"`
+		Response    json.RawMessage `json:"response"`
 		Credential  json.RawMessage `json:"credential"`
 	}
 	if err := httpx.ReadJSON(r, &body); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid request")
 		return
 	}
+	payload := extractWebAuthnPayload(body.Response, body.Credential)
+	if body.ChallengeID == "" || payload == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Missing challenge or credential payload")
+		return
+	}
 	var challJSON string
 	var exp int64
-	err := h.db.QueryRowContext(r.Context(), `SELECT challenge_json, expires_at FROM webauthn_challenges WHERE id = ? AND server_id = ?`, body.ChallengeID, srv.ID).Scan(&challJSON, &exp)
+	err := h.db.QueryRowContext(r.Context(),
+		`SELECT challenge_json, expires_at FROM webauthn_challenges WHERE id = ? AND server_id = ? AND LOWER(email) = ?`,
+		body.ChallengeID, srv.ID, strings.ToLower(em),
+	).Scan(&challJSON, &exp)
 	if err != nil || exp < httpx.NowMs() {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Challenge expired or not found")
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM webauthn_challenges WHERE id = ?`, body.ChallengeID)
+	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM webauthn_challenges WHERE id = ? AND server_id = ?`, body.ChallengeID, srv.ID)
 
 	var sessData webauthn.SessionData
-	_ = json.Unmarshal([]byte(challJSON), &sessData)
+	if err := json.Unmarshal([]byte(challJSON), &sessData); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid challenge state")
+		return
+	}
 	wa, err := h.newWebAuthn(r, srv)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
 	user := &webAuthnUser{email: em, creds: h.loadUserCreds(r.Context(), srv.ID, em)}
-	fakeReq, _ := http.NewRequest(http.MethodPost, r.URL.String(), strings.NewReader(string(body.Credential)))
+	fakeReq, _ := http.NewRequest(http.MethodPost, r.URL.String(), strings.NewReader(payload))
 	cred, err := wa.FinishRegistration(user, sessData, fakeReq)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, fmt.Sprintf("WebAuthn verification failed: %v", err))
@@ -499,7 +753,7 @@ func (h *Handler) webauthnRegisterVerify(w http.ResponseWriter, r *http.Request)
 	_, err = h.db.ExecContext(r.Context(), `
 		INSERT INTO webauthn_credentials (id, server_id, email, credential_id, public_key_cose, signature_count, user_handle, name, raw_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		httpx.NewID(), srv.ID, em, base64.RawURLEncoding.EncodeToString(cred.ID), cred.PublicKey, int64(cred.Authenticator.SignCount), em, credName, string(rawCred), httpx.NowMs(),
+		httpx.NewID(), srv.ID, strings.ToLower(em), base64.RawURLEncoding.EncodeToString(cred.ID), cred.PublicKey, int64(cred.Authenticator.SignCount), strings.ToLower(em), credName, string(rawCred), httpx.NowMs(),
 	)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to save passkey")
@@ -517,7 +771,7 @@ func (h *Handler) webauthnListCredentials(w http.ResponseWriter, r *http.Request
 	}
 	rows, err := h.db.QueryContext(r.Context(), `SELECT id, name, created_at, COALESCE(last_used_at, 0) FROM webauthn_credentials WHERE server_id = ? AND LOWER(email) = ? ORDER BY created_at DESC`, srv.ID, strings.ToLower(em))
 	if err != nil {
-		httpx.WriteProto(w, r, http.StatusOK, &modlv1.WebAuthnCredentialsResponse{})
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to load credentials")
 		return
 	}
 	defer rows.Close()
@@ -552,8 +806,12 @@ func (h *Handler) webauthnRenameCredential(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, _ := h.db.ExecContext(r.Context(), `UPDATE webauthn_credentials SET name = ? WHERE id = ? AND server_id = ? AND LOWER(email) = ?`,
+	res, err := h.db.ExecContext(r.Context(), `UPDATE webauthn_credentials SET name = ? WHERE id = ? AND server_id = ? AND LOWER(email) = ?`,
 		strings.TrimSpace(req.Name), chi.URLParam(r, "id"), srv.ID, strings.ToLower(em))
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to rename credential")
+		return
+	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		httpx.WriteError(w, r, http.StatusNotFound, "Credential not found")
@@ -569,8 +827,12 @@ func (h *Handler) webauthnDeleteCredential(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, r, http.StatusUnauthorized, "Authentication required")
 		return
 	}
-	res, _ := h.db.ExecContext(r.Context(), `DELETE FROM webauthn_credentials WHERE id = ? AND server_id = ? AND LOWER(email) = ?`,
+	res, err := h.db.ExecContext(r.Context(), `DELETE FROM webauthn_credentials WHERE id = ? AND server_id = ? AND LOWER(email) = ?`,
 		chi.URLParam(r, "id"), srv.ID, strings.ToLower(em))
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to delete credential")
+		return
+	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		httpx.WriteError(w, r, http.StatusNotFound, "Credential not found")
@@ -593,8 +855,11 @@ func (h *Handler) webauthnLoginStart(w http.ResponseWriter, r *http.Request) {
 	}
 	challengeID := httpx.NewID()
 	b, _ := json.Marshal(sessData)
-	_, _ = h.db.ExecContext(r.Context(), `INSERT INTO webauthn_challenges (id, server_id, challenge_json, email, expires_at) VALUES (?, ?, ?, '', ?)`,
-		challengeID, srv.ID, string(b), time.Now().Add(5*time.Minute).UnixMilli())
+	if _, err := h.db.ExecContext(r.Context(), `INSERT INTO webauthn_challenges (id, server_id, challenge_json, email, expires_at) VALUES (?, ?, ?, '', ?)`,
+		challengeID, srv.ID, string(b), time.Now().Add(5*time.Minute).UnixMilli()); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to create login challenge")
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"challengeId": challengeID,
 		"options":     opts.Response,
@@ -611,8 +876,13 @@ func (h *Handler) webauthnLoginOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	em := strings.ToLower(strings.TrimSpace(body.Email))
-	if !h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
-		httpx.WriteError(w, r, http.StatusUnauthorized, "Invalid credentials")
+	if em == "" || !h.roles.IsAuthorizedEmail(r.Context(), srv, em) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"hasPasskeys": false})
+		return
+	}
+	creds := h.loadUserCreds(r.Context(), srv.ID, em)
+	if len(creds) == 0 {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"hasPasskeys": false})
 		return
 	}
 	wa, err := h.newWebAuthn(r, srv)
@@ -620,7 +890,7 @@ func (h *Handler) webauthnLoginOptions(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
-	user := &webAuthnUser{email: em, creds: h.loadUserCreds(r.Context(), srv.ID, em)}
+	user := &webAuthnUser{email: em, creds: creds}
 	opts, sessData, err := wa.BeginLogin(user)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, err.Error())
@@ -628,9 +898,13 @@ func (h *Handler) webauthnLoginOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	challengeID := httpx.NewID()
 	b, _ := json.Marshal(sessData)
-	_, _ = h.db.ExecContext(r.Context(), `INSERT INTO webauthn_challenges (id, server_id, challenge_json, email, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		challengeID, srv.ID, string(b), em, time.Now().Add(5*time.Minute).UnixMilli())
+	if _, err := h.db.ExecContext(r.Context(), `INSERT INTO webauthn_challenges (id, server_id, challenge_json, email, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		challengeID, srv.ID, string(b), em, time.Now().Add(5*time.Minute).UnixMilli()); err != nil {
+		httpx.WriteError(w, r, http.StatusInternalServerError, "Failed to create login challenge")
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"hasPasskeys": true,
 		"challengeId": challengeID,
 		"options":     opts.Response,
 	})
@@ -640,30 +914,43 @@ func (h *Handler) webauthnLoginVerify(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)
 	var body struct {
 		ChallengeID string          `json:"challengeId"`
+		Response    json.RawMessage `json:"response"`
 		Credential  json.RawMessage `json:"credential"`
 	}
 	if err := httpx.ReadJSON(r, &body); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid request")
 		return
 	}
+	payload := extractWebAuthnPayload(body.Response, body.Credential)
+	if body.ChallengeID == "" || payload == "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Missing challenge or credential payload")
+		return
+	}
 	var challJSON, emailAddr string
 	var exp int64
-	err := h.db.QueryRowContext(r.Context(), `SELECT challenge_json, email, expires_at FROM webauthn_challenges WHERE id = ? AND server_id = ?`, body.ChallengeID, srv.ID).Scan(&challJSON, &emailAddr, &exp)
+	err := h.db.QueryRowContext(r.Context(),
+		`SELECT challenge_json, email, expires_at FROM webauthn_challenges WHERE id = ? AND server_id = ?`,
+		body.ChallengeID, srv.ID,
+	).Scan(&challJSON, &emailAddr, &exp)
 	if err != nil || exp < httpx.NowMs() {
 		httpx.WriteError(w, r, http.StatusBadRequest, "Challenge expired or not found")
 		return
 	}
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM webauthn_challenges WHERE id = ?`, body.ChallengeID)
+	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM webauthn_challenges WHERE id = ? AND server_id = ?`, body.ChallengeID, srv.ID)
 
 	var sessData webauthn.SessionData
-	_ = json.Unmarshal([]byte(challJSON), &sessData)
+	if err := json.Unmarshal([]byte(challJSON), &sessData); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Invalid challenge state")
+		return
+	}
 	wa, err := h.newWebAuthn(r, srv)
 	if err != nil {
 		httpx.WriteError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
-	fakeReq, _ := http.NewRequest(http.MethodPost, r.URL.String(), strings.NewReader(string(body.Credential)))
+	fakeReq, _ := http.NewRequest(http.MethodPost, r.URL.String(), strings.NewReader(payload))
 	var matchedEmail string
+	var matchedCred *webauthn.Credential
 	if emailAddr != "" {
 		user := &webAuthnUser{email: emailAddr, creds: h.loadUserCreds(r.Context(), srv.ID, emailAddr)}
 		cred, err := wa.FinishLogin(user, sessData, fakeReq)
@@ -672,13 +959,15 @@ func (h *Handler) webauthnLoginVerify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		matchedEmail = emailAddr
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE webauthn_credentials SET last_used_at = ?, signature_count = ? WHERE server_id = ? AND credential_id = ?`,
-			httpx.NowMs(), int64(cred.Authenticator.SignCount), srv.ID, base64.RawURLEncoding.EncodeToString(cred.ID))
+		matchedCred = cred
 	} else {
-		_, cred, err := wa.FinishPasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
-			em := string(userHandle)
-			if em == "" {
-				_ = h.db.QueryRowContext(r.Context(), `SELECT email FROM webauthn_credentials WHERE server_id = ? AND credential_id = ?`, srv.ID, base64.RawURLEncoding.EncodeToString(rawID)).Scan(&em)
+		_, cred, err := wa.FinishPasskeyLogin(func(rawID, _ []byte) (webauthn.User, error) {
+			var em string
+			if qErr := h.db.QueryRowContext(r.Context(),
+				`SELECT email FROM webauthn_credentials WHERE server_id = ? AND credential_id = ? LIMIT 1`,
+				srv.ID, base64.RawURLEncoding.EncodeToString(rawID),
+			).Scan(&em); qErr != nil || em == "" {
+				return nil, fmt.Errorf("unknown credential")
 			}
 			matchedEmail = em
 			return &webAuthnUser{email: em, creds: h.loadUserCreds(r.Context(), srv.ID, em)}, nil
@@ -687,8 +976,16 @@ func (h *Handler) webauthnLoginVerify(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, r, http.StatusUnauthorized, "Passkey authentication failed")
 			return
 		}
+		matchedCred = cred
+	}
+
+	if !h.roles.IsAuthorizedEmail(r.Context(), srv, matchedEmail) {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "Account is no longer authorized")
+		return
+	}
+	if matchedCred != nil {
 		_, _ = h.db.ExecContext(r.Context(), `UPDATE webauthn_credentials SET last_used_at = ?, signature_count = ? WHERE server_id = ? AND credential_id = ?`,
-			httpx.NowMs(), int64(cred.Authenticator.SignCount), srv.ID, base64.RawURLEncoding.EncodeToString(cred.ID))
+			httpx.NowMs(), int64(matchedCred.Authenticator.SignCount), srv.ID, base64.RawURLEncoding.EncodeToString(matchedCred.ID))
 	}
 	sess, err := h.CreateSession(r.Context(), srv.ID, matchedEmail, httpx.GetClientIP(r), r.UserAgent())
 	if err != nil {
@@ -696,6 +993,5 @@ func (h *Handler) webauthnLoginVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, httpx.CreateSessionCookie(h.cfg, sess.ID))
-	_, _ = rand.Read(make([]byte, 1))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "email": matchedEmail})
 }

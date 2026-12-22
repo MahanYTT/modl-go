@@ -863,11 +863,10 @@ func toSyncResponseProto(res SyncResult) *modlv1.SyncResponse {
 	for _, p := range d.RecentlyModifiedPunishments {
 		mods := make([]*modlv1.SyncPunishmentModification, 0, len(p.Punishment.Modifications))
 		for _, m := range p.Punishment.Modifications {
-			eff := m.EffectiveDuration
 			mods = append(mods, &modlv1.SyncPunishmentModification{
 				Type:              m.Type,
 				Timestamp:         m.Timestamp,
-				EffectiveDuration: &eff,
+				EffectiveDuration: m.EffectiveDuration,
 			})
 		}
 		sd.RecentlyModifiedPunishments = append(sd.RecentlyModifiedPunishments, &modlv1.SyncModifiedPunishment{

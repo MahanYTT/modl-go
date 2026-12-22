@@ -168,6 +168,24 @@ func WriteExpiredSessionCookies(w http.ResponseWriter, cfg *config.Config) {
 	}
 }
 
+func EscapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+func HashTokenSHA256(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func MaskSecret(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 8 {
+		return "****"
+	}
+	return s[:6] + "..." + s[len(s)-4:]
+}
+
 func FormatDurationMs(ms int64) string {
 	if ms <= 0 {
 		return "permanent"

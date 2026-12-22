@@ -303,10 +303,11 @@ func (s *Service) GetArticlesByCategory(ctx context.Context, serverID, categoryI
 
 func (s *Service) GetVisibleArticlesByCategory(ctx context.Context, serverID, categoryID string) ([]Article, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, server_id, title, slug, content, category_id, ordinal, is_visible, created_at, updated_at
-		 FROM knowledgebase_articles
-		 WHERE server_id = ? AND category_id = ? AND is_visible = 1
-		 ORDER BY ordinal ASC, created_at ASC`,
+		`SELECT a.id, a.server_id, a.title, a.slug, a.content, a.category_id, a.ordinal, a.is_visible, a.created_at, a.updated_at
+		 FROM knowledgebase_articles a
+		 INNER JOIN knowledgebase_categories c ON c.id = a.category_id AND c.server_id = a.server_id
+		 WHERE a.server_id = ? AND a.category_id = ? AND a.is_visible = 1 AND c.is_visible = 1
+		 ORDER BY a.ordinal ASC, a.created_at ASC`,
 		serverID, categoryID,
 	)
 	if err != nil {
@@ -488,11 +489,13 @@ func (s *Service) SearchArticles(ctx context.Context, serverID, searchQuery stri
 	escaped := escapeLike(strings.ToLower(searchQuery))
 	pattern := "%" + escaped + "%"
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, server_id, title, slug, content, category_id, ordinal, is_visible, created_at, updated_at
-		 FROM knowledgebase_articles
-		 WHERE server_id = ? AND is_visible = 1
-		   AND (LOWER(title) LIKE ? ESCAPE '\' OR LOWER(content) LIKE ? ESCAPE '\')
-		 ORDER BY ordinal ASC, created_at ASC
+		`SELECT a.id, a.server_id, a.title, a.slug, a.content, a.category_id, a.ordinal, a.is_visible, a.created_at, a.updated_at
+		 FROM knowledgebase_articles a
+		 LEFT JOIN knowledgebase_categories c ON c.id = a.category_id AND c.server_id = a.server_id
+		 WHERE a.server_id = ? AND a.is_visible = 1
+		   AND (a.category_id = '' OR c.is_visible = 1)
+		   AND (LOWER(a.title) LIKE ? ESCAPE '\' OR LOWER(a.content) LIKE ? ESCAPE '\')
+		 ORDER BY a.ordinal ASC, a.created_at ASC
 		 LIMIT ?`,
 		serverID, pattern, pattern, maxSearchResults,
 	)

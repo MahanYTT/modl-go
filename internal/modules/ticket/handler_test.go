@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	modlv1 "modl-go/gen/modl/v1"
@@ -36,7 +37,15 @@ func (s *stubPerms) PanelRoleID(_ context.Context, _ *models.Server, _ string) s
 	return "mod"
 }
 func (s *stubPerms) HasPermission(_ context.Context, _ *models.Server, _ string, perm string) bool {
-	return s.superAdmin || s.perms[perm]
+	if s.superAdmin || s.perms[perm] {
+		return true
+	}
+	for granted, ok := range s.perms {
+		if ok && strings.HasPrefix(perm, granted+".") {
+			return true
+		}
+	}
+	return false
 }
 func (s *stubPerms) HasAnyWithPrefix(_ context.Context, _ *models.Server, _ string, _ string) bool {
 	return s.superAdmin
@@ -118,9 +127,10 @@ func doReq(t *testing.T, router http.Handler, srv *models.Server, sessionEmail, 
 
 func TestPanelTicketsCRUDAndRBAC(t *testing.T) {
 	perms := &stubPerms{perms: map[string]bool{
-		"ticket.view.all":  true,
-		"ticket.reply.all": true,
-		"ticket.close.all": true,
+		"ticket.view.all":   true,
+		"ticket.reply.all":  true,
+		"ticket.close.all":  true,
+		"ticket.manage":     true,
 	}}
 	database, h, srv, _ := setupTestEnv(t, perms)
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ func (c *Client) Generate(ctx context.Context, systemPrompt, userPrompt string) 
 	if model == "" {
 		model = "gemini-2.5-flash-lite"
 	}
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, c.cfg.GeminiAPIKey)
+	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", url.PathEscape(model))
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
@@ -48,8 +49,9 @@ func (c *Client) Generate(ctx context.Context, systemPrompt, userPrompt string) 
 			},
 		},
 		"generationConfig": map[string]any{
-			"temperature":     0.1,
-			"maxOutputTokens": 1024,
+			"temperature":      0.1,
+			"maxOutputTokens":  1024,
+			"responseMimeType": "application/json",
 		},
 	}
 	if systemPrompt != "" {
@@ -58,19 +60,27 @@ func (c *Client) Generate(ctx context.Context, systemPrompt, userPrompt string) 
 		}
 	}
 	b, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", c.cfg.GeminiAPIKey)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("gemini error %d: %s", resp.StatusCode, string(raw))
+		msg := string(raw)
+		if len(msg) > 512 {
+			msg = msg[:512]
+		}
+		return "", fmt.Errorf("gemini error %d: %s", resp.StatusCode, msg)
 	}
 	var out struct {
 		Candidates []struct {

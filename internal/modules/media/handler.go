@@ -243,6 +243,7 @@ func (h *Handler) panelDirectUpload(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Server not found")
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 105<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart form"})
 		return
@@ -423,6 +424,7 @@ func (h *Handler) publicDirectUpload(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "Server not found")
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 105<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart form"})
 		return
@@ -762,6 +764,7 @@ func (h *Handler) evidencePresignedPutUpload(w http.ResponseWriter, r *http.Requ
 
 func (h *Handler) evidenceDirectUpload(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
+	r.Body = http.MaxBytesReader(w, r.Body, 105<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		evidenceError(w, http.StatusBadRequest, "Invalid multipart form")
 		return
@@ -1033,8 +1036,21 @@ func serveDiskFile(w http.ResponseWriter, r *http.Request, diskPath, fileName, c
 	if safeName == "" {
 		safeName = "file"
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, safeName))
+	safeInlineTypes := map[string]bool{
+		"image/png": true, "image/jpeg": true, "image/gif": true,
+		"image/webp": true, "image/apng": true,
+		"video/mp4": true, "video/webm": true, "video/quicktime": true,
+	}
+	normCT := normalizeContentType(contentType)
+	disposition := "attachment"
+	serveCT := "application/octet-stream"
+	if safeInlineTypes[normCT] {
+		disposition = "inline"
+		serveCT = normCT
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Content-Type", serveCT)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disposition, safeName))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	http.ServeContent(w, r, safeName, info.ModTime(), f)

@@ -194,7 +194,7 @@ func (s *Service) GetVisibleCardsEnrichedWithArticles(ctx context.Context, serve
 		var cat *knowledgebase.Category
 		var arts []knowledgebase.Article
 		if card.ActionType == categoryDropdownActionType && card.CategoryID != "" {
-			if c, ok := catsByID[card.CategoryID]; ok {
+			if c, ok := catsByID[card.CategoryID]; ok && c.IsVisible {
 				cCopy := c
 				cat = &cCopy
 				arts = articlesByCatID[c.ID]

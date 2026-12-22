@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,10 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+const MaxRequestBodyBytes int64 = 16 << 20
+
+var ErrPayloadTooLarge = errors.New("request body exceeds maximum allowed size")
 
 var (
 	protoJSONMarshal = protojson.MarshalOptions{
@@ -23,9 +28,12 @@ var (
 )
 
 func ReadProto(r *http.Request, msg proto.Message) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodyBytes+1))
 	if err != nil {
 		return fmt.Errorf("read body: %w", err)
+	}
+	if int64(len(body)) > MaxRequestBodyBytes {
+		return ErrPayloadTooLarge
 	}
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/x-protobuf") || strings.Contains(ct, "application/protobuf") || strings.HasPrefix(r.URL.Path, "/v3") && !strings.Contains(ct, "json") {
@@ -69,9 +77,12 @@ func WriteProto(w http.ResponseWriter, r *http.Request, status int, msg proto.Me
 }
 
 func ReadJSON(r *http.Request, dst any) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxRequestBodyBytes+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(body)) > MaxRequestBodyBytes {
+		return ErrPayloadTooLarge
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
 		body = []byte("{}")

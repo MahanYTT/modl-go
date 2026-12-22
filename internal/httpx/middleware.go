@@ -1,8 +1,10 @@
 package httpx
 
 import (
+	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"modl-go/internal/config"
@@ -14,6 +16,8 @@ func SecurityHeaders(cfg *config.Config) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Frame-Options", "DENY")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 			if cfg.CookieSecure {
 				w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 			}
@@ -40,8 +44,16 @@ func resolveClientIP(cfg *config.Config, r *http.Request) string {
 		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
-			if len(parts) > 0 {
-				return strings.TrimSpace(parts[0])
+			hops := cfg.TrustedProxyCount
+			if hops < 1 {
+				hops = 1
+			}
+			idx := len(parts) - hops
+			if idx < 0 {
+				idx = 0
+			}
+			if ip := strings.TrimSpace(parts[idx]); ip != "" {
+				return ip
 			}
 		}
 	}
@@ -55,10 +67,10 @@ func resolveClientIP(cfg *config.Config, r *http.Request) string {
 func CORSMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Add("Vary", "Origin")
 			origin := r.Header.Get("Origin")
-			if origin != "" && isOriginAllowed(cfg, r, origin) {
+			if origin != "" && IsOriginAllowed(cfg, r, origin) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Server-Domain, X-Turnstile-Token")
@@ -78,8 +90,16 @@ func resolveRequestHost(cfg *config.Config, r *http.Request) string {
 	}
 	if cfg.TrustProxyHeaders {
 		if fh := r.Header.Get("X-Forwarded-Host"); fh != "" {
-			first, _, _ := strings.Cut(fh, ",")
-			if h := NormalizeServerDomain(first); h != "" {
+			parts := strings.Split(fh, ",")
+			hops := cfg.TrustedProxyCount
+			if hops < 1 {
+				hops = 1
+			}
+			idx := len(parts) - hops
+			if idx < 0 {
+				idx = 0
+			}
+			if h := NormalizeServerDomain(parts[idx]); h != "" {
 				return h
 			}
 		}
@@ -87,9 +107,20 @@ func resolveRequestHost(cfg *config.Config, r *http.Request) string {
 	return NormalizeServerDomain(r.Host)
 }
 
-func isOriginAllowed(cfg *config.Config, r *http.Request, origin string) bool {
-	host := ExtractOriginHost(origin)
+func IsOriginAllowed(cfg *config.Config, r *http.Request, origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
 	if host == "" {
+		return false
+	}
+	if cfg.CookieSecure && !cfg.DevelopmentMode && !IsDevLocalhost(host) && scheme != "https" {
 		return false
 	}
 	requestHost := resolveRequestHost(cfg, r)
@@ -199,6 +230,11 @@ func ApiKeyMiddleware(servers models.ServerResolver) func(http.Handler) http.Han
 	}
 }
 
+type sessionAuthorizer interface {
+	IsAuthorizedForServer(ctx context.Context, srv *models.Server, email string) bool
+	RevokeToken(ctx context.Context, serverID, token string)
+}
+
 func SessionAuthMiddleware(cfg *config.Config, sessions models.SessionResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,12 +247,18 @@ func SessionAuthMiddleware(cfg *config.Config, sessions models.SessionResolver) 
 				next.ServeHTTP(w, r)
 				return
 			}
+			authz, hasAuthz := sessions.(sessionAuthorizer)
 			for _, c := range r.Cookies() {
 				if c.Name != cfg.SessionCookieName || strings.TrimSpace(c.Value) == "" {
 					continue
 				}
 				sess, err := sessions.FindAndRefresh(r.Context(), srv.ID, c.Value)
 				if err == nil && sess != nil {
+					if hasAuthz && !authz.IsAuthorizedForServer(r.Context(), srv, sess.Email) {
+						authz.RevokeToken(r.Context(), srv.ID, c.Value)
+						WriteExpiredSessionCookies(w, cfg)
+						continue
+					}
 					http.SetCookie(w, CreateSessionCookie(cfg, c.Value))
 					r = r.WithContext(WithSession(r.Context(), sess))
 					break
@@ -257,7 +299,7 @@ func OriginCSRFMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 			}
 			origin := r.Header.Get("Origin")
 			if origin != "" {
-				if isOriginAllowed(cfg, r, origin) {
+				if IsOriginAllowed(cfg, r, origin) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -265,7 +307,7 @@ func OriginCSRFMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 				return
 			}
 			if referer := r.Header.Get("Referer"); referer != "" {
-				if isOriginAllowed(cfg, r, referer) {
+				if IsOriginAllowed(cfg, r, referer) {
 					next.ServeHTTP(w, r)
 					return
 				}

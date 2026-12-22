@@ -27,6 +27,10 @@ func NewService(store *Store, ticketSvc *ticket.Service, hub *realtime.Hub) *Ser
 	}
 }
 
+func (s *Service) GetAllAppeals(ctx context.Context, serverID string) ([]*ticket.Ticket, error) {
+	return s.store.FindAllAppeals(ctx, serverID)
+}
+
 func (s *Service) GetAppealsByPunishment(ctx context.Context, serverID, punishmentID string) ([]*ticket.Ticket, error) {
 	return s.store.FindAppealsByPunishmentID(ctx, serverID, punishmentID)
 }
@@ -83,17 +87,17 @@ func (s *Service) CreateAppeal(ctx context.Context, srv *models.Server, req *mod
 		return nil, ticket.ConflictError{Msg: "This punishment has already been pardoned"}
 	}
 
-	data := map[string]any{
-		"punishmentId": req.PunishmentId,
-		"playerUuid":   playerUUID,
-		"contactEmail": email,
-		"creatorEmail": email,
-	}
+	data := make(map[string]any)
 	if req.AdditionalData != nil {
 		for k, v := range req.AdditionalData.AsMap() {
 			data[k] = v
 		}
 	}
+	// Authoritative fields must always override any AdditionalData keys.
+	data["punishmentId"] = req.PunishmentId
+	data["playerUuid"] = playerUUID
+	data["contactEmail"] = email
+	data["creatorEmail"] = email
 
 	now := httpx.NowMs()
 	initialContent := buildInitialAppealContent(req)
@@ -128,6 +132,9 @@ func (s *Service) CreateAppeal(ctx context.Context, srv *models.Server, req *mod
 
 	saved, err := s.store.ticketStore.InsertWithUniqueID(ctx, ticket.CategoryAppeal.TicketPrefix(), t)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, ticket.ConflictError{Msg: "An appeal already exists for this punishment"}
+		}
 		return nil, err
 	}
 	_ = s.store.LinkAppealToPunishment(ctx, srv.ID, playerUUID, req.PunishmentId, saved.ID)
@@ -259,10 +266,11 @@ func (s *Service) UpdateStatus(ctx context.Context, srv *models.Server, appealID
 	}
 
 	staffName := ""
-	if req.StaffUsername != nil && strings.TrimSpace(*req.StaffUsername) != "" {
-		staffName = strings.TrimSpace(*req.StaffUsername)
-	} else if actorEmail != "" {
+	if actorEmail != "" {
 		staffName = s.store.ticketStore.ResolvePanelActor(ctx, srv.ID, actorEmail)
+	}
+	if (staffName == "" || staffName == "Unknown") && req.StaffUsername != nil && strings.TrimSpace(*req.StaffUsername) != "" {
+		staffName = strings.TrimSpace(*req.StaffUsername)
 	}
 	if staffName == "" || staffName == "Unknown" {
 		staffName = "System"
@@ -348,12 +356,6 @@ func (s *Service) UpdateStatus(ctx context.Context, srv *models.Server, appealID
 		})
 	}
 
-	t.Replies = append(t.Replies, systemReplies...)
-	t.UpdatedAtMs = now
-	if err := s.store.ticketStore.SaveTicket(ctx, t); err != nil {
-		return nil, err
-	}
-
 	if statusChanged && hasRequestedWF && requestedWF.IsTerminal() {
 		punishmentID := t.PunishmentID
 		if punishmentID == "" && t.Data != nil {
@@ -365,11 +367,35 @@ func (s *Service) UpdateStatus(ctx context.Context, srv *models.Server, appealID
 		}
 		if punishmentID != "" && playerUUID != "" {
 			if requestedWF == ticket.AppealApproved {
-				_ = s.store.ApplyAppealApproval(ctx, srv.ID, playerUUID, punishmentID, staffName, t.ID)
+				if err := s.store.ApplyAppealApproval(ctx, srv.ID, playerUUID, punishmentID, staffName, t.ID); err != nil {
+					return nil, err
+				}
+				if s.hub != nil {
+					ts := now
+					s.hub.PushPunishments(srv.ID, nil, []*modlv1.SyncModifiedPunishment{{
+						MinecraftUuid: playerUUID,
+						Username:      t.CreatorName,
+						Punishment: &modlv1.SyncPunishmentWithModifications{
+							Id: punishmentID,
+							Modifications: []*modlv1.SyncPunishmentModification{{
+								Type:      "APPEAL_PARDON",
+								Timestamp: &ts,
+							}},
+						},
+					}})
+				}
 			} else if requestedWF == ticket.AppealRejected {
-				_ = s.store.RecordAppealRejection(ctx, srv.ID, playerUUID, punishmentID, staffName, t.ID)
+				if err := s.store.RecordAppealRejection(ctx, srv.ID, playerUUID, punishmentID, staffName, t.ID); err != nil {
+					return nil, err
+				}
 			}
 		}
+	}
+
+	t.Replies = append(t.Replies, systemReplies...)
+	t.UpdatedAtMs = now
+	if err := s.store.ticketStore.SaveTicket(ctx, t); err != nil {
+		return nil, err
 	}
 
 	if !wasClosed && t.Status.IsTerminal() {

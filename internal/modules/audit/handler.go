@@ -275,6 +275,10 @@ func (h *Handler) rollbackByDateRange(w http.ResponseWriter, r *http.Request) {
 	}
 	startMs := req.StartDate.AsTime().UnixMilli()
 	endMs := req.EndDate.AsTime().UnixMilli()
+	if startMs > endMs {
+		httpx.WriteError(w, r, http.StatusBadRequest, "Start date must be before end date")
+		return
+	}
 	reason := "Bulk rollback by admin"
 	if req.Reason != nil && strings.TrimSpace(*req.Reason) != "" {
 		reason = strings.TrimSpace(*req.Reason)

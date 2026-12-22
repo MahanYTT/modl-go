@@ -14,27 +14,26 @@ import (
 var errInvalidTable = errors.New("invalid table name")
 
 var allowedTableMapping = map[string]string{
-	"players":                 "players",
-	"settings":                "settings",
-	"staffs":                  "staff",
-	"staff":                   "staff",
-	"staffroles":              "staff_roles",
-	"staff_roles":             "staff_roles",
-	"tickets":                 "tickets",
-	"ticket_verifications":    "ticket_verifications",
-	"logs":                    "audit_logs",
-	"audit_logs":              "audit_logs",
-	"server_logs":             "server_logs",
-	"punishments":             "punishments",
-	"knowledgebasecategories": "knowledgebase_categories",
+	"players":                  "players",
+	"settings":                 "settings",
+	"staffs":                   "staff",
+	"staff":                    "staff",
+	"staffroles":               "staff_roles",
+	"staff_roles":              "staff_roles",
+	"tickets":                  "tickets",
+	"logs":                     "audit_logs",
+	"audit_logs":               "audit_logs",
+	"server_logs":              "server_logs",
+	"punishments":              "punishments",
+	"knowledgebasecategories":  "knowledgebase_categories",
 	"knowledgebase_categories": "knowledgebase_categories",
-	"knowledgebasearticles":   "knowledgebase_articles",
-	"knowledgebase_articles":  "knowledgebase_articles",
-	"homepagecards":           "homepage_cards",
-	"homepage_cards":          "homepage_cards",
-	"migrations":              "migrations",
-	"chat_logs":               "chat_logs",
-	"command_logs":            "command_logs",
+	"knowledgebasearticles":    "knowledgebase_articles",
+	"knowledgebase_articles":   "knowledgebase_articles",
+	"homepagecards":            "homepage_cards",
+	"homepage_cards":           "homepage_cards",
+	"migrations":               "migrations",
+	"chat_logs":                "chat_logs",
+	"command_logs":             "command_logs",
 }
 
 var safeSettingsTypes = map[string]bool{
@@ -48,13 +47,13 @@ var safeSettingsTypes = map[string]bool{
 }
 
 var secretFieldPatterns = []string{
-	"api_key", "apikey", "webhookurl", "token", "secret", "password",
+	"api_key", "apikey", "webhookurl", "webhook_url", "token", "secret", "password", "code_hash", "two_factor",
 }
 
 const redactedValue = "[REDACTED]"
 
 func isAllowedTable(name string) (string, bool) {
-	sqlTable, ok := allowedTableMapping[strings.TrimSpace(name)]
+	sqlTable, ok := allowedTableMapping[strings.ToLower(strings.TrimSpace(name))]
 	return sqlTable, ok
 }
 

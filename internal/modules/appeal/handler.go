@@ -66,6 +66,7 @@ func (h *Handler) RegisterPanelRoutes(r chi.Router) {
 				View:   "ticket.view.all",
 				Modify: "appeal.modify",
 			}))
+			r.Get("/", h.getAllPanelAppeals)
 			r.Get("/punishment/{punishmentId}", h.getAppealsByPunishment)
 			r.Get("/{id}", h.getPanelAppealByID)
 			r.Patch("/{id}/status", h.updateAppealStatus)
@@ -106,6 +107,22 @@ func writeAppealErr(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // --- Panel Appeal Endpoints ---
+
+func (h *Handler) getAllPanelAppeals(w http.ResponseWriter, r *http.Request) {
+	srv := httpx.GetServer(r)
+	appeals, err := h.service.GetAllAppeals(r.Context(), srv.ID)
+	if err != nil {
+		writeAppealErr(w, r, err)
+		return
+	}
+	pb := &modlv1.AppealTicketsResponse{
+		Tickets: make([]*modlv1.TicketResponse, 0, len(appeals)),
+	}
+	for _, a := range appeals {
+		pb.Tickets = append(pb.Tickets, ToProtoAppealTicketResponse(r.Context(), h.ticketStore, srv.ID, a))
+	}
+	httpx.WriteProto(w, r, http.StatusOK, pb)
+}
 
 func (h *Handler) getAppealsByPunishment(w http.ResponseWriter, r *http.Request) {
 	srv := httpx.GetServer(r)

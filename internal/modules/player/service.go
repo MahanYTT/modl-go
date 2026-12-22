@@ -870,7 +870,16 @@ func (svc *Service) PromoteUnstartedPunishments(ctx context.Context, srv *models
 			}
 		}
 		if oldest != nil {
+			now := httpx.NowMs()
 			delete(oldest.Data, PunishmentKeyStatus)
+			oldest.StartedMs = &now
+			if dur, ok := oldest.DataInt64(PunishmentKeyDuration); ok && dur > 0 {
+				exp := now + dur
+				oldest.ExpiresMs = &exp
+			} else if oldest.DurationMs != nil && *oldest.DurationMs > 0 {
+				exp := now + *oldest.DurationMs
+				oldest.ExpiresMs = &exp
+			}
 			if err := svc.store.UpdatePunishment(ctx, oldest); err == nil {
 				promotedIDs = append(promotedIDs, oldest.ID)
 				svc.publishPunishmentIssued(ctx, srv, pl, oldest)
@@ -903,6 +912,16 @@ func (svc *Service) EnforceAltBlockingBans(ctx context.Context, srv *models.Serv
 			}
 			if svc.GetEffectiveCategory(p, typesByOrd) != CategoryBan {
 				continue
+			}
+			alreadyLinked := false
+			for _, existing := range pl.Punishments {
+				if !existing.Pardoned && existing.DataString(PunishmentKeyLinkedBanID) == p.ID {
+					alreadyLinked = true
+					break
+				}
+			}
+			if alreadyLinked {
+				return nil
 			}
 			var linkedDur *int64
 			if exp := svc.GetEffectiveExpiry(p); exp != nil {
@@ -1024,11 +1043,18 @@ func (svc *Service) AddModification(ctx context.Context, srv *models.Server, raw
 	if target == nil {
 		return nil, 404, "Punishment not found"
 	}
+	modType := strings.ToUpper(strings.TrimSpace(req.Type))
+	switch modType {
+	case ModManualPardon, ModSystemPardon, ModAppealPardon, "PARDON",
+		ModManualDurationChange, ModAppealDurationChange, "DURATION_CHANGE", "ROLLBACK":
+	default:
+		return nil, 400, "Invalid modification type"
+	}
 	now := httpx.NowMs()
 	modIssuerName := storedIssuer(req.IssuerID, req.IssuerName)
 	mod := PunishmentModification{
 		ID:                NewShortID(),
-		Type:              req.Type,
+		Type:              modType,
 		DateMs:            now,
 		IssuerName:        modIssuerName,
 		IssuerID:          req.IssuerID,
@@ -1037,7 +1063,8 @@ func (svc *Service) AddModification(ctx context.Context, srv *models.Server, raw
 		AppealTicketID:    req.AppealTicketID,
 	}
 	target.Modifications = append(target.Modifications, mod)
-	if IsPardonModType(req.Type) {
+	isPardon := IsPardonModType(modType) || modType == "ROLLBACK"
+	if isPardon {
 		target.Pardoned = true
 		target.PardonedBy = svc.store.ResolveIssuerName(ctx, srv.ID, req.IssuerID, req.IssuerName)
 		target.PardonedAtMs = &now
@@ -1057,11 +1084,16 @@ func (svc *Service) AddModification(ctx context.Context, srv *models.Server, raw
 			target.ExpiresMs = nil
 		}
 	}
-	if outcome := AppealOutcomeForModType(req.Type); outcome != "" && req.AppealTicketID != "" {
+	if outcome := AppealOutcomeForModType(modType); outcome != "" && req.AppealTicketID != "" {
 		svc.store.ApplyAppealOutcome(ctx, srv.ID, req.AppealTicketID, punishmentID, outcome)
 	}
 	if err := svc.store.UpdatePunishment(ctx, target); err != nil {
 		return nil, 500, "Failed to update punishment"
+	}
+	if isPardon {
+		svc.CascadePardonLinkedBans(ctx, srv, target.ID)
+	} else if req.EffectiveDuration != nil {
+		svc.CascadeDurationChangeToLinkedBans(ctx, srv, target.ID, req.EffectiveDuration)
 	}
 	svc.publishPunishmentModified(ctx, srv, pl, target)
 	return pl, 200, ""
@@ -1644,9 +1676,10 @@ func (svc *Service) ToSimplePunishment(pun *Punishment, typesByOrd map[int]Punis
 	}
 	mods := make([]SimplePunishmentModView, 0, len(pun.Modifications))
 	for _, m := range pun.Modifications {
-		var eff int64
+		var effPtr *int64
 		if m.EffectiveDuration != nil {
-			eff = *m.EffectiveDuration
+			v := *m.EffectiveDuration
+			effPtr = &v
 		}
 		var ts *int64
 		if m.DateMs != 0 {
@@ -1656,7 +1689,7 @@ func (svc *Service) ToSimplePunishment(pun *Punishment, typesByOrd map[int]Punis
 		mods = append(mods, SimplePunishmentModView{
 			Type:              m.Type,
 			Timestamp:         ts,
-			EffectiveDuration: eff,
+			EffectiveDuration: effPtr,
 			IssuerName:        resolveIssuer(m.IssuerID, m.IssuerName, resolvedIssuers),
 		})
 	}
@@ -2409,12 +2442,19 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 	svc.store.UpsertServerInstanceSnapshot(ctx, srv.ID, serverName, 0, platformType, serverVersion, clientIP, pluginVersion, nowMs)
 
 	rtURL := ""
-	if svc.cfg.RealtimeEnabled && strings.TrimSpace(svc.cfg.ModlDomain) != "" {
+	domain := strings.TrimSpace(svc.cfg.ModlDomain)
+	if svc.cfg.RealtimeEnabled && domain != "" {
 		scheme := "wss"
-		if strings.HasPrefix(svc.cfg.ModlDomain, "localhost") || strings.HasPrefix(svc.cfg.ModlDomain, "127.0.0.1") {
+		hostWithPort := domain
+		isLocal := strings.HasPrefix(domain, "localhost") || strings.HasPrefix(domain, "127.0.0.1")
+		if isLocal {
 			scheme = "ws"
+			if !strings.Contains(domain, ":") && svc.cfg.Port != "" && svc.cfg.Port != "0" && svc.cfg.Port != "80" && svc.cfg.Port != "443" {
+				p := strings.TrimPrefix(svc.cfg.Port, ":")
+				hostWithPort = domain + ":" + p
+			}
 		}
-		rtURL = scheme + "://" + strings.TrimSpace(svc.cfg.ModlDomain) + "/v1/realtime/ws"
+		rtURL = scheme + "://" + hostWithPort + "/v1/realtime/ws"
 	}
 	rtEnabled := svc.cfg.RealtimeEnabled && rtURL != ""
 	var rtURLVal any
@@ -2426,15 +2466,22 @@ func (svc *Service) HandleStartup(ctx context.Context, srv *models.Server, serve
 			"TOPIC_MINECRAFT_PUNISHMENT_TYPES",
 			"TOPIC_MINECRAFT_PUNISHMENTS",
 			"TOPIC_MINECRAFT_PLAYER_NOTIFICATIONS",
+			"TOPIC_MINECRAFT_STAFF_NOTIFICATIONS",
 			"TOPIC_MINECRAFT_STAFF_2FA",
 			"TOPIC_MINECRAFT_MIGRATION_TASKS",
+			"TOPIC_MINECRAFT_STAT_WIPES",
 		}
 	} else {
 		topics = []string{}
 	}
 
+	panelScheme := "https"
+	if strings.HasPrefix(srv.CustomDomain, "localhost") || strings.HasPrefix(srv.CustomDomain, "127.0.0.1") {
+		panelScheme = "http"
+	}
+
 	return map[string]any{
-		"panelUrl":                "https://" + srv.CustomDomain,
+		"panelUrl":                panelScheme + "://" + srv.CustomDomain,
 		"timestamp":               now.Format(time.RFC3339Nano),
 		"serverInstanceId":        NewShortID() + "-" + NewShortID(),
 		"realtimeEnabled":         rtEnabled,
@@ -2540,7 +2587,13 @@ func (svc *Service) Sync(
 
 	pendingPuns = deduplicateSyncPunishments(pendingPuns)
 	staffNotifs := svc.collectStaffSyncEvents(ctx, srv, lastSyncMs, typesByOrd, recentModPuns)
-	activeStaff, _ := svc.store.GetActiveStaffMembers(ctx, srv.ID, srv.AdminEmail, onlineIPs)
+	var superPerms []string
+	if ep, ok := svc.perms.(interface {
+		GetEffectivePermissions(ctx context.Context, srv *models.Server, email string) []string
+	}); ok && srv.AdminEmail != "" {
+		superPerms = ep.GetEffectivePermissions(ctx, srv, srv.AdminEmail)
+	}
+	activeStaff, _ := svc.store.GetActiveStaffMembers(ctx, srv.ID, srv.AdminEmail, onlineIPs, superPerms)
 	if activeStaff == nil {
 		activeStaff = []map[string]any{}
 	}
@@ -2879,6 +2932,19 @@ func (svc *Service) ProxyAvatar(ctx context.Context, dashedUUID string, size int
 	}
 	if len(body) > 0 {
 		svc.avatarMu.Lock()
+		if len(svc.avatarCache) >= 512 {
+			for k, v := range svc.avatarCache {
+				if !now.Before(v.expiresAt) {
+					delete(svc.avatarCache, k)
+				}
+			}
+			for len(svc.avatarCache) >= 512 {
+				for k := range svc.avatarCache {
+					delete(svc.avatarCache, k)
+					break
+				}
+			}
+		}
 		svc.avatarCache[key] = cachedAvatar{data: body, expiresAt: now.Add(10 * time.Minute)}
 		svc.avatarMu.Unlock()
 	}
@@ -2992,7 +3058,7 @@ func (svc *Service) sendWebhookAsync(ctx context.Context, srv *models.Server, va
 		return
 	}
 	targetURL := strings.TrimSpace(ws.DiscordWebhookUrl)
-	if targetURL == "" || !ValidateSafeURL(targetURL) {
+	if targetURL == "" || httpx.ValidateDiscordWebhookURL(targetURL) != nil {
 		return
 	}
 	desc := fmt.Sprintf("**Player:** %s\n**Type:** %s\n**Duration:** %s\n**Reason:** %s\n**Issuer:** %s",
@@ -3016,8 +3082,10 @@ func (svc *Service) sendWebhookAsync(ctx context.Context, srv *models.Server, va
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := svc.httpClient.Do(req)
+		safeClient := httpx.SafeOutboundHTTPClient(5 * time.Second)
+		resp, err := safeClient.Do(req)
 		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 		}
 	}()

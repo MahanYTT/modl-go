@@ -151,9 +151,19 @@ func (s *LocalStore) TotalSize(ctx context.Context, serverID string) (int64, int
 }
 
 func (s *LocalStore) DiskPath(key string) string {
-	clean := filepath.Clean(filepath.FromSlash(key))
-	if strings.HasPrefix(clean, "..") {
+	clean := filepath.Clean(filepath.FromSlash(strings.TrimSpace(key)))
+	if clean == "." || clean == "" || filepath.IsAbs(clean) || filepath.VolumeName(clean) != "" || strings.HasPrefix(clean, "..") {
 		return filepath.Join(s.baseDir, "invalid")
 	}
-	return filepath.Join(s.baseDir, clean)
+	absBase, err1 := filepath.Abs(s.baseDir)
+	joined := filepath.Join(s.baseDir, clean)
+	absTarget, err2 := filepath.Abs(joined)
+	if err1 != nil || err2 != nil {
+		return filepath.Join(s.baseDir, "invalid")
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return filepath.Join(s.baseDir, "invalid")
+	}
+	return joined
 }

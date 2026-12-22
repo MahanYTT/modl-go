@@ -225,10 +225,35 @@ func CategorizeFile(key string) string {
 }
 
 func NormalizeUploadType(uploadType string) string {
-	if uploadType == "tickets" {
+	switch strings.ToLower(strings.TrimSpace(uploadType)) {
+	case "tickets":
 		return "ticket"
+	case "appeals":
+		return "appeal"
+	case "articles":
+		return "article"
+	case "server-icons":
+		return "server-icon"
+	case "replays":
+		return "replay"
+	default:
+		return strings.ToLower(strings.TrimSpace(uploadType))
 	}
-	return uploadType
+}
+
+func IsSniffedTypeAllowed(sniffed, declared string) bool {
+	s := normalizeContentType(sniffed)
+	d := normalizeContentType(declared)
+	// Never allow active browser-executable formats regardless of declared type.
+	switch s {
+	case "text/html", "application/xhtml+xml", "image/svg+xml", "text/javascript", "application/javascript":
+		return false
+	}
+	if strings.HasPrefix(d, "image/") {
+		// Allow matching raster image or octet-stream (e.g. minimal synthetic test fixtures) as long as not HTML/XML/script.
+		return strings.HasPrefix(s, "image/") || s == "application/octet-stream" || s == "text/plain"
+	}
+	return true
 }
 
 func StripLeadingSlash(key string) string {
